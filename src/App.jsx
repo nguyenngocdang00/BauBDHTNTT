@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Bell, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Download, Copy, LayoutDashboard, LogOut, Search, ShieldCheck, SlidersHorizontal, Users, Vote, X, Check, Clock3, ArrowUpRight, Menu, Settings, CalendarDays } from 'lucide-react'
+import { Bell, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Download, Copy, LayoutDashboard, LogOut, Search, ShieldCheck, SlidersHorizontal, Users, Vote, X, Check, Clock3, ArrowUpRight, Menu, Settings, CalendarDays, History } from 'lucide-react'
 import { firebaseConfigured, auth, db } from './firebase.js'
 import { GoogleAuthProvider, onAuthStateChanged, signInAnonymously, signInWithPopup, signOut } from 'firebase/auth'
 import { addDoc, collection, collectionGroup, deleteDoc, deleteField, doc, getDoc, getDocs, onSnapshot, runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc, writeBatch } from 'firebase/firestore'
@@ -147,6 +147,10 @@ function App() {
   const [savingElectionVoters, setSavingElectionVoters] = useState(false)
   const [deactivatingMemberId, setDeactivatingMemberId] = useState('')
   const [ballotStatus, setBallotStatus] = useState({})
+  const [ballotHistoryElectionId, setBallotHistoryElectionId] = useState('')
+  const [personalBallotHistory, setPersonalBallotHistory] = useState([])
+  const [adminBallotHistory, setAdminBallotHistory] = useState([])
+  const [historyCandidateNames, setHistoryCandidateNames] = useState({})
   const isAdmin = profile?.role === 'admin'
   const rosterMembers = useMemo(() => rosterRecords.filter(person=>person.active===true), [rosterRecords])
   const electionRosterMembers = useMemo(() => !election ? [] : election.voterRosterConfigured === true ? electionVoterRecords.filter(person=>person.active===true) : rosterMembers, [election,electionVoterRecords,rosterMembers])
@@ -530,6 +534,7 @@ function App() {
     setQuery('')
     liveTallies.current = {}
     setRound(1)
+    setBallotHistoryElectionId(electionId)
   }, [electionId])
   useEffect(()=>{
     if(election?.completed&&memberListElectionId===electionId)setMemberListElectionId('')
@@ -635,6 +640,91 @@ function App() {
     if (election.voterRosterConfigured!==true) { setElectionAccess(true); return }
     return onSnapshot(doc(db,'elections',electionId,'voters',profile.voterId),snap=>setElectionAccess(snap.exists()&&snap.data().active===true),()=>setElectionAccess(false))
   }, [electionId,election?.voterRosterConfigured,profile?.role,profile?.voterId])
+  useEffect(()=>{
+    if(!db||!profile?.active||profile.role!=='voter'||!profile.voterId){setPersonalBallotHistory([]);return}
+    const records=new Map()
+    const unsubs=[]
+    const setRecord=(key,snap,details)=>{
+      if(snap.exists())records.set(key,{id:key,...details,...snap.data()})
+      else records.delete(key)
+      setPersonalBallotHistory([...records.values()].sort((a,b)=>(b.submittedAt?.toMillis?.()||0)-(a.submittedAt?.toMillis?.()||0)))
+    }
+    electionRecords.forEach(cycle=>{
+      for(const roundNo of [1,2]){
+        const key=`${cycle.id}:round:${roundNo}`
+        unsubs.push(onSnapshot(doc(db,'elections',cycle.id,'ballots',`${roundNo}_${profile.voterId}`),snap=>setRecord(key,snap,{electionId:cycle.id,electionName:cycle.name,term:cycle.term,round:roundNo,type:'Vòng chính'}),error=>notify(`Không đọc được phiếu vòng ${roundNo}: ${error.message}`)))
+        const legacyKey=`${cycle.id}:legacy:${roundNo}`
+        unsubs.push(onSnapshot(doc(db,'elections',cycle.id,'ballots',profile.voterId,'rounds',String(roundNo)),snap=>setRecord(legacyKey,snap,{electionId:cycle.id,electionName:cycle.name,term:cycle.term,round:roundNo,type:'Vòng chính',legacy:true}),error=>{if(error.code!=='permission-denied')notify(`Không đọc được phiếu cũ: ${error.message}`)}))
+      }
+      let runoffUnsubs=[]
+      unsubs.push(onSnapshot(collection(db,'elections',cycle.id,'runoffs'),snap=>{
+        runoffUnsubs.forEach(stop=>stop())
+        runoffUnsubs=[]
+        snap.docs.forEach(runoffDoc=>{
+          const runoff=runoffDoc.data()
+          const key=`${cycle.id}:runoff:${runoffDoc.id}`
+          runoffUnsubs.push(onSnapshot(doc(db,'elections',cycle.id,'runoffs',runoffDoc.id,'ballots',profile.voterId),ballotSnap=>setRecord(key,ballotSnap,{electionId:cycle.id,electionName:cycle.name,term:cycle.term,round:runoff.sourceRound||1,type:'Vòng phụ',runoffId:runoffDoc.id}),error=>{if(error.code!=='permission-denied')notify(`Không đọc được phiếu phụ của bạn: ${error.message}`)}))
+        })
+      },error=>notify(`Không đọc được các đợt vòng phụ: ${error.message}`)))
+      unsubs.push(()=>runoffUnsubs.forEach(stop=>stop()))
+    })
+    return ()=>unsubs.forEach(stop=>stop())
+  },[db,electionRecords,profile?.active,profile?.role,profile?.voterId])
+  useEffect(()=>{
+    if(!db||!isAdmin||!ballotHistoryElectionId){setAdminBallotHistory([]);return}
+    const records=new Map()
+    const unsubs=[]
+    const publish=()=>setAdminBallotHistory([...records.values()].sort((a,b)=>(b.submittedAt?.toMillis?.()||0)-(a.submittedAt?.toMillis?.()||0)))
+    const cycle=electionRecords.find(item=>item.id===ballotHistoryElectionId)
+    const common={electionId:ballotHistoryElectionId,electionName:cycle?.name,term:cycle?.term}
+    const stopMain=onSnapshot(collection(db,'elections',ballotHistoryElectionId,'ballots'),snap=>{
+      for(const key of [...records.keys()])if(key.startsWith(`${ballotHistoryElectionId}:round:`))records.delete(key)
+      snap.docs.forEach(item=>{const ballot=item.data();records.set(`${ballotHistoryElectionId}:round:${item.id}`,{id:item.id,...common,...ballot,type:'Vòng chính'})})
+      publish()
+    },error=>notify(`Không đọc được phiếu của kỳ: ${error.message}`))
+    unsubs.push(stopMain)
+    let runoffUnsubs=[]
+    unsubs.push(onSnapshot(collection(db,'elections',ballotHistoryElectionId,'runoffs'),snap=>{
+      runoffUnsubs.forEach(stop=>stop())
+      runoffUnsubs=[]
+      for(const key of [...records.keys()])if(key.startsWith(`${ballotHistoryElectionId}:runoff:`))records.delete(key)
+      snap.docs.forEach(runoffDoc=>{
+        const runoff=runoffDoc.data()
+        runoffUnsubs.push(onSnapshot(collection(db,'elections',ballotHistoryElectionId,'runoffs',runoffDoc.id,'ballots'),ballots=>{
+          const prefix=`${ballotHistoryElectionId}:runoff:${runoffDoc.id}:`
+          for(const key of [...records.keys()])if(key.startsWith(prefix))records.delete(key)
+          ballots.docs.forEach(ballot=>records.set(`${prefix}${ballot.id}`,{id:ballot.id,...common,...ballot.data(),round:runoff.sourceRound||1,type:'Vòng phụ',runoffId:runoffDoc.id}))
+          publish()
+        },error=>notify(`Không đọc được phiếu phụ của kỳ: ${error.message}`)))
+      })
+      publish()
+    },error=>notify(`Không đọc được danh sách vòng phụ: ${error.message}`)))
+    unsubs.push(()=>runoffUnsubs.forEach(stop=>stop()))
+    unsubs.push(onSnapshot(collectionGroup(db,'rounds'),snap=>{
+      const prefix=`elections/${ballotHistoryElectionId}/`
+      for(const key of [...records.keys()])if(key.startsWith(`${ballotHistoryElectionId}:legacy:`))records.delete(key)
+      snap.docs.forEach(item=>{
+        if(!item.ref.path.startsWith(prefix))return
+        const ballot=item.data()
+        const parts=item.ref.path.split('/')
+        const voterId=ballot.voterId||parts.at(-3)||''
+        const roundNo=Number(ballot.round)||Number(item.id)||1
+        const key=`${ballotHistoryElectionId}:legacy:${voterId}:${roundNo}`
+        records.set(key,{id:key,...common,...ballot,voterId,round:roundNo,type:'Vòng chính',legacy:true})
+      })
+      publish()
+    },error=>notify(`Không đọc được phiếu cũ của kỳ: ${error.message}`)))
+    return ()=>unsubs.forEach(stop=>stop())
+  },[db,isAdmin,ballotHistoryElectionId,electionRecords])
+  useEffect(()=>{
+    if(!db||!profile?.active||!electionRecords.length){setHistoryCandidateNames({});return}
+    const names={}
+    const unsubs=electionRecords.map(cycle=>onSnapshot(collection(db,'elections',cycle.id,'candidates'),snap=>{
+      names[cycle.id]=Object.fromEntries(snap.docs.map(item=>[item.id,item.data().name||item.id]))
+      setHistoryCandidateNames({...names})
+    },error=>notify(`Không đọc được tên ứng viên trong lịch sử: ${error.message}`)))
+    return ()=>unsubs.forEach(stop=>stop())
+  },[db,profile?.active,electionRecords])
   useEffect(() => {
     setRunoffVoted(false)
     if (!db || !activeRunoff?.id || !profile?.voterId) return
@@ -1346,6 +1436,7 @@ function App() {
     { key: 'dashboard', label: 'Tổng quan', icon: LayoutDashboard },
     { key: 'vote', label: 'Bầu chọn', icon: Vote, dot: true },
     { key: 'results', label: 'Kết quả', icon: ClipboardList },
+    { key: 'history', label: 'Lịch sử phiếu', icon: History },
     ...(isAdmin ? [{ key: 'election', label: 'Kỳ bầu cử', icon: CalendarDays }] : []),
     ...(isAdmin ? [{ key: 'members', label: 'Danh sách HDT', icon: Users }, { key: 'roles', label: 'Phân chức vụ', icon: SlidersHorizontal }] : []),
   ]
@@ -1370,7 +1461,7 @@ function App() {
     <main className="main-area">
       <header className="topbar"><div className="crumb"><button className="hamburger" onClick={() => setMenuOpen(true)}><Menu size={20}/></button><span>Cổng thông tin</span><ChevronRight size={15}/><b>{nav.find(item => item.key === tab)?.label || 'Tổng quan'}</b></div><div className="top-actions"><span className="cycle-pill"><i/> {activeRunoff ? 'ĐANG BỎ PHIẾU PHỤ' : election?.completed ? 'ĐÃ HOÀN TẤT' : election?.status === 'open' ? 'ĐANG DIỄN RA' : election?.activeRound>1||election?.round1Finalized||election?.round1VotedCount ? 'ĐANG ĐÓNG' : 'CHƯA MỞ'}</span><button className="icon-button" onClick={() => notify('Bạn không có thông báo mới.')}><Bell size={18}/></button><div className="top-divider"/><button className="top-profile" onClick={logout}><Avatar person={{ initials: (profile.name || authUser.displayName || 'H').split(/\s+/).slice(-2).map(x=>x[0]).join('').toUpperCase(), color: 'olive' }} size="small"/><ChevronDown size={14}/></button></div></header>
       <div className="content">
-        <div className="welcome-line"><div><div className="eyebrow"><span>✳</span> ĐOÀN GIOAN BAOTIXITA · GIÁO XỨ BẢO SƠN</div><h1>{tab === 'dashboard' ? `Xin chào, ${profile.name || authUser.displayName || 'Huynh trưởng'}` : tab === 'vote' ? 'Phiếu bầu của bạn' : tab === 'results' ? 'Kết quả bầu chọn' : tab === 'roles' ? 'Phân công chức vụ' : tab === 'election' ? 'Cấu hình kỳ bầu cử' : 'Danh sách Huynh trưởng'} <span className="wave">✦</span></h1><p>Dữ liệu bầu cử được cập nhật trực tiếp từ Firebase.</p></div><button className="help-button" onClick={() => notify('Liên hệ admin đoàn để được hỗ trợ.')}><CircleHelp size={16}/> Hướng dẫn bầu chọn</button></div>
+        <div className="welcome-line"><div><div className="eyebrow"><span>✳</span> ĐOÀN GIOAN BAOTIXITA · GIÁO XỨ BẢO SƠN</div><h1>{tab === 'dashboard' ? `Xin chào, ${profile.name || authUser.displayName || 'Huynh trưởng'}` : tab === 'vote' ? 'Phiếu bầu của bạn' : tab === 'results' ? 'Kết quả bầu chọn' : tab === 'history' ? 'Lịch sử phiếu' : tab === 'roles' ? 'Phân công chức vụ' : tab === 'election' ? 'Cấu hình kỳ bầu cử' : 'Danh sách Huynh trưởng'} <span className="wave">✦</span></h1><p>Dữ liệu bầu cử được cập nhật trực tiếp từ Firebase.</p></div><button className="help-button" onClick={() => notify('Liên hệ admin đoàn để được hỗ trợ.')}><CircleHelp size={16}/> Hướng dẫn bầu chọn</button></div>
         <div className="election-banner"><div className="banner-pattern"/><div className="banner-icon"><Vote size={21}/></div><div className="banner-copy"><span className="banner-kicker">KỲ BẦU CỬ · {election?.term || 'Nhiệm kỳ chưa thiết lập'}</span><b>{election?.name || 'Bầu chọn Ban điều hành Xứ đoàn'}</b><span>{election?.description || 'Theo dõi kỳ bầu cử được cấu hình bởi admin đoàn.'}</span></div><div className="banner-separator"/><div className="banner-deadline"><span>TRẠNG THÁI</span><b>{activeRunoff ? 'Vòng phụ' : election?.completed ? 'Đã hoàn tất' : election?.status === 'open' ? `Vòng ${election.activeRound}` : election?.activeRound>1||election?.round1Finalized||election?.round1VotedCount ? `Vòng ${election.activeRound} đã đóng` : 'Chưa mở'}</b><span>{(activeRunoff?.endsAt || election?.endsAt)?.toDate ? `Kết thúc ${(activeRunoff?.endsAt || election.endsAt).toDate().toLocaleString('vi-VN')}` : election?.completed ? 'Đã chốt kết quả toàn kỳ' : election?.status==='open'?'Đang nhận phiếu':'Hiện không nhận phiếu'}</span></div><button className="banner-cta" onClick={() => { setTab('vote'); setSelected([]) }} disabled={activeRunoff ? runoffVoted : election?.status !== 'open' || votedRounds[election?.activeRound]}> {activeRunoff ? runoffVoted ? 'Đã bỏ phiếu phụ' : 'Bỏ phiếu phụ' : election?.completed ? 'Đã hoàn tất' : election?.status === 'open' ? votedRounds[election.activeRound] ? 'Đã bỏ phiếu' : 'Bắt đầu bầu chọn' : election?.activeRound>1||election?.round1Finalized||election?.round1VotedCount ? 'Kỳ đã đóng' : 'Chờ kỳ bầu cử'} <ArrowUpRight size={16}/></button></div>
         {tab === 'election' && isAdmin && <>
           <ElectionAdminPanel
@@ -1407,11 +1498,12 @@ function App() {
           <section className="panel winners-panel"><PanelTitle title="Danh sách đang dẫn đầu" subtitle={`Top ${round1Seats} Huynh trưởng có số phiếu cao nhất vòng 1`} action="Xem tất cả kết quả" onAction={() => setTab('results')}/><div className="table-wrap"><table><thead><tr><th>HẠNG</th><th>HUYNH TRƯỞNG</th><th>NGÀNH</th><th>SỐ PHIẾU</th><th>TỶ LỆ</th><th>TRẠNG THÁI</th></tr></thead><tbody>{ranked.slice(0,round1Seats).map((person,index)=><tr key={person.id}><td><span className={`rank ${index===0?'first':''}`}>{String(index+1).padStart(2,'0')}</span></td><td><div className="person-cell"><Avatar person={person} size="small"/><b>{person.name}</b></div></td><td><span className="sector-chip">{person.sector.replace('Ngành ','')}</span></td><td><b>{person.votes}</b> phiếu</td><td><span className="table-progress"><i style={{width:`${Math.round(person.votes/(ranked[0]?.votes || 1)*100)}%`}}/></span> {Math.round(person.votes/(voterCount || 1)*100)}%</td><td><span className="status-chip elected"><i/> Đang dẫn đầu</span></td></tr>)}</tbody></table></div></section>
         </>}
         {tab==='vote'&&!isAdmin&&electionAccess===false&&<div className="election-access-warning"><ShieldCheck size={17}/><span><b>Bạn chưa được thêm vào danh sách cử tri của kỳ này.</b> Liên hệ admin đoàn để được cập nhật danh sách. Quyền bỏ phiếu của các kỳ khác không bị ảnh hưởng.</span></div>}
-        {tab === 'vote' && <div className="vote-layout"><section className="panel ballot-panel"><div className="ballot-top"><div><span className="banner-kicker">{activeRunoff ? `PHIẾU PHỤ · VÒNG ${activeRunoff.sourceRound}` : `PHIẾU BẦU CỬ · VÒNG ${round}`}</span><h2>{activeRunoff ? `Chọn ${activeRunoff.seats} người trong nhóm hòa phiếu` : round === 1 ? `Chọn ${round1Seats} thành viên Ban điều hành` : `Chọn ${round2Seats} thành viên Ban Thường vụ`}</h2><p>{activeRunoff ? 'Đây là phiếu phụ riêng. Phiếu vòng 1 đã gửi không bị thay đổi.' : round === 1 ? `Chọn ${round1Seats} Huynh trưởng mà bạn tín nhiệm. Bạn có thể tự bầu cho mình.` : `Chọn ${round2Seats} người trong danh sách ${round1Seats} thành viên đã trúng cử.`}</p></div>{!activeRunoff && <div className="round-switch"><button className={round===1?'selected':''} onClick={() => {setRound(1);setSelected([])}}>Vòng 1</button><button className={round===2?'selected':''} onClick={() => {setRound(2);setSelected([])}}>Vòng 2</button></div>}</div><div className="ballot-toolbar"><label className="search-box"><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Tìm kiếm Huynh trưởng..."/></label><button className="filter-button"><SlidersHorizontal size={15}/> Tất cả ngành <ChevronDown size={14}/></button><span className="selection-count">Đã chọn <b>{selected.length}</b> / {maxSelection}</span></div><div className="candidate-grid">{ballotCandidates.filter(person=>`${person.name} ${person.sector}`.toLowerCase().includes(query.toLowerCase())).map(person=><button key={person.id} className={`candidate-card ${selected.includes(person.id)?'chosen':''}`} onClick={()=>selectCandidate(person.id)}><Avatar person={person}/><span className="candidate-name"><b>{person.name}</b><small>{person.sector}</small></span><span className={`checkbox ${selected.includes(person.id)?'checked':''}`}>{selected.includes(person.id)&&<Check size={13}/>}</span></button>)}</div><div className="ballot-footer"><span><ShieldCheck size={16}/> Phiếu bầu của bạn được bảo mật</span><button className="primary-button" onClick={submitBallot}>Xác nhận {activeRunoff ? 'phiếu phụ' : 'phiếu bầu'} <ChevronRight size={16}/></button></div></section><aside className="panel ballot-aside"><div className="aside-icon"><ClipboardList size={20}/></div><h3>Hướng dẫn bỏ phiếu</h3><ol><li><span>1</span><p>Chọn đúng <b>{maxSelection} Huynh trưởng</b> mà bạn tín nhiệm.</p></li><li><span>2</span><p>Bạn có thể <b>tự chọn chính mình</b> trong danh sách.</p></li><li><span>3</span><p>Kiểm tra lựa chọn trước khi nhấn xác nhận.</p></li><li><span>4</span><p>Sau khi gửi, phiếu bầu <b>không thể chỉnh sửa</b>.</p></li></ol><div className="aside-note"><ShieldCheck size={15}/><span>{activeRunoff ? 'Mỗi HDT chỉ được gửi một phiếu cho đợt phụ này.' : 'Mỗi Huynh trưởng chỉ được bỏ phiếu một lần trong mỗi vòng.'}</span></div><div className="aside-deadline"><Clock3 size={16}/><span>Hạn bỏ phiếu<b>{(activeRunoff?.endsAt || election?.endsAt)?.toDate ? (activeRunoff?.endsAt || election.endsAt).toDate().toLocaleString('vi-VN', { timeZone: 'Asia/Bangkok' }) : 'Chưa thiết lập'}</b></span></div></aside></div>}
+        {tab === 'vote' && <div className="vote-layout"><section className="panel ballot-panel"><div className="ballot-top"><div><span className="banner-kicker">{activeRunoff ? `PHIẾU PHỤ · VÒNG ${activeRunoff.sourceRound}` : `PHIẾU BẦU CỬ · VÒNG ${round}`}</span><h2>{activeRunoff ? `Chọn ${activeRunoff.seats} người trong nhóm hòa phiếu` : round === 1 ? `Chọn ${round1Seats} thành viên Ban điều hành` : `Chọn ${round2Seats} thành viên Ban Thường vụ`}</h2><p>{activeRunoff ? 'Đây là phiếu phụ riêng. Phiếu vòng 1 đã gửi không bị thay đổi.' : round === 1 ? `Chọn ${round1Seats} Huynh trưởng mà bạn tín nhiệm. Bạn có thể tự bầu cho mình.` : `Chọn ${round2Seats} người trong danh sách ${round1Seats} thành viên đã trúng cử.`}</p></div>{!activeRunoff && <div className="round-switch"><button className={round===1?'selected':''} onClick={() => {setRound(1);setSelected([])}}>Vòng 1</button><button className={round===2?'selected':''} onClick={() => {setRound(2);setSelected([])}}>Vòng 2</button></div>}</div><div className="ballot-toolbar"><label className="search-box"><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Tìm kiếm Huynh trưởng..."/></label><button className="filter-button"><SlidersHorizontal size={15}/> Tất cả ngành <ChevronDown size={14}/></button><span className="selection-count">Đã chọn <b>{selected.length}</b> / {maxSelection}</span></div><div className="candidate-grid">{ballotCandidates.filter(person=>`${person.name} ${person.sector}`.toLowerCase().includes(query.toLowerCase())).map(person=><button key={person.id} className={`candidate-card ${selected.includes(person.id)?'chosen':''}`} onClick={()=>selectCandidate(person.id)}><Avatar person={person}/><span className="candidate-name"><b>{person.name}</b><small>{person.sector}</small></span><span className={`checkbox ${selected.includes(person.id)?'checked':''}`}>{selected.includes(person.id)&&<Check size={13}/>}</span></button>)}</div><div className="ballot-footer"><span><ShieldCheck size={16}/> Phiếu được lưu an toàn; admin đoàn có thể rà soát theo người bỏ phiếu</span><button className="primary-button" onClick={submitBallot}>Xác nhận {activeRunoff ? 'phiếu phụ' : 'phiếu bầu'} <ChevronRight size={16}/></button></div></section><aside className="panel ballot-aside"><div className="aside-icon"><ClipboardList size={20}/></div><h3>Hướng dẫn bỏ phiếu</h3><ol><li><span>1</span><p>Chọn đúng <b>{maxSelection} Huynh trưởng</b> mà bạn tín nhiệm.</p></li><li><span>2</span><p>Bạn có thể <b>tự chọn chính mình</b> trong danh sách.</p></li><li><span>3</span><p>Kiểm tra lựa chọn trước khi nhấn xác nhận.</p></li><li><span>4</span><p>Sau khi gửi, phiếu bầu <b>không thể chỉnh sửa</b>.</p></li></ol><div className="aside-note"><ShieldCheck size={15}/><span>{activeRunoff ? 'Mỗi HDT chỉ được gửi một phiếu cho đợt phụ này.' : 'Mỗi Huynh trưởng chỉ được bỏ phiếu một lần trong mỗi vòng.'}</span></div><div className="aside-deadline"><Clock3 size={16}/><span>Hạn bỏ phiếu<b>{(activeRunoff?.endsAt || election?.endsAt)?.toDate ? (activeRunoff?.endsAt || election.endsAt).toDate().toLocaleString('vi-VN', { timeZone: 'Asia/Bangkok' }) : 'Chưa thiết lập'}</b></span></div></aside></div>}
         {tab === 'results' && <>
           <section className="panel results-panel"><div className="results-header"><div><span className="banner-kicker">KỲ BẦU CỬ · {election?.term || 'Nhiệm kỳ chưa thiết lập'}</span><h2>Kết quả vòng {round}</h2><p>Công khai đầy đủ số phiếu của từng ứng viên.</p></div><button className="outline-button" onClick={downloadElectionMinutes}><Download size={16}/> Tải biên bản CSV</button></div><div className="result-tabs"><button className={round===1?'selected':''} onClick={()=>setRound(1)}>Vòng 1 · Bầu {round1Seats} thành viên</button><button className={round===2?'selected':''} onClick={()=>setRound(2)}>Vòng 2 · Bầu {round2Seats}</button></div><div className="table-wrap"><table><thead><tr><th>HẠNG</th><th>HUYNH TRƯỞNG</th><th>NGÀNH</th><th>SỐ PHIẾU</th><th>TỶ LỆ PHIẾU</th><th>KẾT QUẢ</th></tr></thead><tbody>{ranked.map((person,index)=><tr key={person.id}><td><span className={`rank ${index<maxSelection?'first':''}`}>{String(index+1).padStart(2,'0')}</span></td><td><div className="person-cell"><Avatar person={person} size="small"/><b>{person.name}</b></div></td><td><span className="sector-chip">{person.sector.replace('Ngành ','')}</span></td><td><b>{person.votes}</b> phiếu</td><td><div className="result-vote"><ProgressBar value={Math.round(person.votes/(ranked[0]?.votes || 1)*100)} color={index<maxSelection?'green':'gray'}/><span>{Math.round(person.votes/(voterCount || 1)*100)}%</span></div></td><td><span className={`status-chip ${resultStatus(person,index)==="Trúng cử"||resultStatus(person,index)==="Đang dẫn đầu"?"elected":"pending"}`}>{resultStatus(person,index)}</span></td></tr>)}</tbody></table></div><div className="aside-note">Admin chốt danh sách trúng cử trong mục “Kỳ bầu cử” sau khi xử lý mọi trường hợp hòa phiếu.</div></section>
           {resultRunoff?.status==='closed'&&<RunoffPublicResults runoff={resultRunoff} candidates={candidates} originalTallies={talliesByRound[resultRunoff.sourceRound||1]||{}} runoffTallies={resultRunoffTallies}/>}
         </>}
+        {tab === 'history' && <BallotHistoryPanel isAdmin={isAdmin} elections={electionRecords} electionId={ballotHistoryElectionId} setElectionId={setBallotHistoryElectionId} records={isAdmin?adminBallotHistory:personalBallotHistory} candidateNames={historyCandidateNames}/>}
         {tab === 'roles' && <section className="panel results-panel"><div className="results-header"><div><span className="banner-kicker">CƠ CẤU BAN ĐIỀU HÀNH</span><h2>Phân công chức vụ nhiệm kỳ</h2><p>Chức vụ được phân công theo cơ cấu hiện tại; danh sách thành viên lấy theo số ghế đã cấu hình cho từng vòng.</p></div><button className="primary-button" onClick={saveRoleAssignments}>Lưu phân công <Check size={15}/></button></div><div className="roles-grid">{roles.map((role,index)=>{const pool=index<5?ranked.filter(p=>p.elected).slice(0,round2Seats):ranked.filter(p=>p.elected).slice(round2Seats);return <div className="role-card" key={role.title}><div className={`role-symbol ${role.color}`}>{role.icon}</div><div className="role-detail"><span>{role.category}</span><b>{role.title}</b><select value={roleAssignments[role.title]||''} onChange={e=>setRoleAssignments({...roleAssignments,[role.title]:e.target.value})}><option value="">Chọn Huynh trưởng</option>{pool.map(person=><option value={person.id} key={person.id}>{person.name}</option>)}</select></div></div>})}</div><div className="aside-note"><ShieldCheck size={15}/> Phân công mẫu minh họa. Cần lưu xác nhận của Ban Thường vụ trước khi công bố.</div></section>}
     {tab === 'members' && <section className="panel results-panel"><div className="results-header"><div><span className="banner-kicker">DANH SÁCH CỬ TRI THEO KỲ</span><h2>Huynh trưởng Xứ đoàn</h2><p>{electionMemberRows.length} cử tri · {memberListElection?.term||memberListElection?.name||(memberListElectionId?'Kỳ bầu cử':'Chưa chọn kỳ')}{memberListElectionId&&!memberListElection?.voterRosterConfigured?' · kỳ cũ dùng danh bạ chung':''}</p></div><div className="member-header-actions"><label className="member-election-select"><span>Xem danh sách kỳ</span><select value={memberListElectionId} onChange={event=>setMemberListElectionId(event.target.value)}><option value="">Chọn kỳ bầu cử để xem</option>{electionRecords.map(item=><option key={item.id} value={item.id}>{item.term?`${item.term} · `:''}${item.name||'Kỳ bầu cử'}</option>)}</select></label>{memberListIsCurrent&&<button className="outline-button" disabled={savingElectionVoters||electionHistoryLocked||election?.status==='open'||election?.completed} onClick={openElectionVoterPicker}>{savingElectionVoters?'Đang lưu…':'Chọn cử tri cho kỳ này'}</button>}<button className="outline-button" disabled={!memberListIsCurrent||issuingCodes||!codeableMembers.length} onClick={()=>issueLoginCodes(codeableMembers)}>{issuingCodes?'Đang cấp mã…':`Cấp mã cho ${memberListIsCurrent?codeableMembers.length:0} HDT`}</button><button className="primary-button" onClick={()=>setShowAddMembers(true)}>{canAddMembersToCurrentElection?'+ Thêm HDT kỳ này':'+ Thêm vào danh bạ'}</button></div></div><div className="ballot-toolbar"><label className="search-box"><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Tìm kiếm Huynh trưởng..."/></label><small>Mỗi mã dùng một lần, hết hạn sau 4 giờ. Danh sách được lưu riêng theo kỳ.</small></div><div className="table-wrap"><table><thead><tr><th>HUYNH TRƯỞNG</th><th>NGÀNH</th><th>NGÀY SINH</th><th>TÀI KHOẢN</th><th>VÒNG 1</th><th>VÒNG 2</th><th>MÃ ĐĂNG NHẬP</th><th>TRẠNG THÁI KỲ</th></tr></thead><tbody>{electionMemberRows.filter(person=>`${person.name||person.email||''} ${person.sector||''}`.toLowerCase().includes(query.toLowerCase())).map(person=><tr key={person.id}><td><div className="person-cell"><Avatar person={{...person,initials:person.initials||String(person.name||person.email||'?').split(/\s+/).slice(-2).map(x=>x[0]).join('').toUpperCase(),color:person.color||'mint'}} size="small"/><b>{person.name||person.email}</b></div></td><td><span className="sector-chip">{person.sector||'—'}</span></td><td>{person.birthDate?person.birthDate.split('-').reverse().join('/'):'—'}</td><td><span className={`status-chip ${person.active?'elected':'pending'}`}><i/> {person.active?'Hoạt động':'Đã ngừng'}</span></td><td><span className={`status-chip ${memberListBallotStatus[person.id]?.[1]?'done':'pending'}`}>{memberListBallotStatus[person.id]?.[1]?'Đã bỏ phiếu':'Chưa bỏ phiếu'}</span></td><td><span className={`status-chip ${memberListBallotStatus[person.id]?.[2]?'done':'pending'}`}>{memberListBallotStatus[person.id]?.[2]?'Đã bỏ phiếu':'Chưa bỏ phiếu'}</span></td><td><button className="outline-button" disabled={!memberListIsCurrent||!person.rosterRecord||issuingCodes||!person.active} onClick={()=>issueLoginCode(person)}>{!person.rosterRecord?'Không có mã':!memberListIsCurrent?'Xem kỳ cũ':!person.active?'Đã khóa':person.pendingAccount?'Cấp mã':'Cấp lại mã'}</button></td><td><span className={`status-chip ${person.electionActive?'elected':'pending'}`}>{person.electionActive?'Trong danh sách kỳ':'Không tham gia kỳ'}</span></td></tr>)}</tbody></table>{!electionMemberRows.length&&<div className="empty-state">{!memberListElectionId?'Chọn kỳ bầu cử ở trên để xem danh sách đã lưu.':'Kỳ này chưa có cử tri. Hãy chọn HDT từ danh bạ để tạo danh sách riêng cho kỳ.'}</div>}</div></section>}
         <footer className="footer"><span>© {new Date().getFullYear()} Đoàn Gioan Baotixita · Giáo xứ Bảo Sơn</span><div><span>Được xây dựng với <b>♥</b> và tinh thần phục vụ</span><i/> <button onClick={()=>notify(`Kết nối Firebase: ${firebaseConfigured?'đã cấu hình':'chưa cấu hình'}`)}>Phiên bản 1.0.0</button></div></footer>
@@ -1423,6 +1515,31 @@ function App() {
     {issuedCodes.length>0&&<div className="modal-backdrop"><section className="panel code-modal issued-codes-modal"><button className="modal-close" onClick={()=>setIssuedCodes([])} aria-label="Đóng"><X size={18}/></button><div className="admin-icon"><ShieldCheck size={18}/></div><h2>{issuedCodes.length===1?`Mã đăng nhập của ${issuedCodes[0].person.name}`:`Đã cấp ${issuedCodes.length} mã đăng nhập`}</h2><p>Các mã chỉ hiện lần này, mỗi mã dùng một lần và hết hạn lúc {new Intl.DateTimeFormat('vi-VN',{timeZone:'Asia/Bangkok',dateStyle:'short',timeStyle:'short'}).format(issuedCodes[0].expiresAt.toDate())}.</p><div className="issued-codes-list"><p>Không gửi toàn bộ danh sách vào nhóm chung. Hãy gửi riêng mã của từng người.</p><ul>{issuedCodes.map(item=><li key={item.person.id}><span><b>{item.person.name}</b><small>{item.person.sector}</small></span><code>{item.code}</code><button onClick={()=>copyOneIssuedCode(item)}><Copy size={14}/> Sao chép</button></li>)}</ul></div><div className="issued-codes-actions"><button className="outline-button" onClick={copyIssuedCodes}><Copy size={15}/> Sao chép danh sách</button><button className="primary-button" onClick={downloadIssuedCodes}><Download size={15}/> Tải CSV</button><button className="outline-button" onClick={()=>setIssuedCodes([])}>Đóng</button></div></section></div>}
     {notice&&<div className="toast"><span><Check size={15}/></span>{notice}<button onClick={()=>setNotice('')}><X size={15}/></button></div>}
   </div>
+}
+
+function BallotHistoryPanel({isAdmin,elections,electionId,setElectionId,records,candidateNames}) {
+  const selectedElection=elections.find(item=>item.id===electionId)
+  const deduplicated=new Map()
+  for(const record of records){
+    const key=record.runoffId?`${record.electionId}:runoff:${record.runoffId}`:`${record.electionId}:round:${record.round}`
+    const previous=deduplicated.get(key)
+    if(!previous||previous.legacy&&!record.legacy)deduplicated.set(key,record)
+  }
+  const rows=[...deduplicated.values()].sort((a,b)=>(b.submittedAt?.toMillis?.()||0)-(a.submittedAt?.toMillis?.()||0))
+  const formatDate=value=>value?.toDate?value.toDate().toLocaleString('vi-VN',{timeZone:'Asia/Bangkok'}):'—'
+  return <section className="panel ballot-history-panel">
+    <div className="results-header"><div><span className="banner-kicker">LỊCH SỬ BỎ PHIẾU</span><h2>{isAdmin?'Rà soát phiếu bầu':'Các phiếu bạn đã gửi'}</h2><p>{isAdmin?'Admin có thể xem danh tính người bỏ phiếu cùng các lựa chọn để đối chiếu.':'Chỉ bạn xem được danh sách lựa chọn đã gửi từ tài khoản này.'}</p></div>{isAdmin&&<label className="member-election-select"><span>Chọn kỳ bầu cử</span><select value={electionId} onChange={event=>setElectionId(event.target.value)}><option value="">Chọn kỳ</option>{elections.map(item=><option key={item.id} value={item.id}>{item.term?`${item.term} · `:''}{item.name||'Kỳ bầu cử'}</option>)}</select></label>}</div>
+    {isAdmin&&<div className="ballot-history-privacy"><ShieldCheck size={16}/><span>Phiếu ở mục này có thể nhận diện người bỏ phiếu. Chỉ admin đoàn được xem; nội dung vẫn không cho phép sửa.</span></div>}
+    {!isAdmin&&<div className="ballot-history-privacy"><ShieldCheck size={16}/><span>Lịch sử gồm phiếu vòng chính và vòng phụ của các kỳ mà tài khoản này đã tham gia.</span></div>}
+    {isAdmin&&electionId&&<div className="elected-summary"><b>{selectedElection?.term||selectedElection?.name||'Kỳ bầu cử'}</b><span>{rows.length} phiếu được ghi nhận</span></div>}
+    <div className="ballot-history-list">{rows.map((item,index)=>{
+      const selectedNames=(item.candidateIds||[]).map(id=>candidateNames[item.electionId]?.[id]||`Ứng viên (${id})`)
+      return <article className="ballot-history-card" key={`${item.electionId}-${item.type}-${item.runoffId||item.round}-${item.voterId||index}`}>
+        <div className="ballot-history-card-head"><div><span className="banner-kicker">{item.term||item.electionName||'Kỳ bầu cử'} · {item.type==='Vòng phụ'?`VÒNG PHỤ ${item.round}`:`VÒNG ${item.round}`}</span><b>{isAdmin?item.voterName||`HDT (${item.voterId||'không rõ mã'})`:'Phiếu của bạn'}</b></div><time>{formatDate(item.submittedAt)}</time></div>
+        <div className="ballot-history-picks"><span>Đã chọn {selectedNames.length} người</span><div>{selectedNames.length?selectedNames.map((name,pickIndex)=><span className="ballot-history-chip" key={`${item.id}-${pickIndex}`}>{name}</span>):<small>Không có dữ liệu lựa chọn trong phiếu này.</small>}</div></div>
+      </article>
+    })}{!rows.length&&<div className="empty-state">{isAdmin&&!electionId?'Chọn kỳ bầu cử để rà soát các phiếu.':'Chưa có phiếu nào được ghi nhận cho tài khoản/kỳ đã chọn.'}</div>}</div>
+  </section>
 }
 
 function ElectionAdminPanel({form,setForm,election,electionRecords,electionId,onSwitchElection,onCreateElection,creatingElection,onResetElection,resettingElection,hasActiveRunoff,electionToDeleteId,setElectionToDeleteId,onDeleteEmptyElection,deletingElection,historyLocked,rosterMembers,candidates,runoffs,round1Tallies,round2Tallies,round2Winners,setRound2Winners,onFinalizeRound2,finalizingRound2,finalizingRound1,onFinalizeRound1,saving,syncing,publishingResults,onSave,onOpenCandidatePicker,onToggleCandidate,onToggleElected,onOpenRound1,onOpenRound2,onCloseRound,onCloseElection,onPublishResults,round1Seats,round2Seats}) {

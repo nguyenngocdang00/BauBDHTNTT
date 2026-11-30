@@ -119,3 +119,17 @@ th{font-size:10px}td,.person-cell b{font-size:13px}.rank{font-size:12px}.sector-
 .election-access-warning{display:flex;align-items:flex-start;gap:10px;margin-bottom:16px;padding:14px 16px;border:1px solid #f0d7a8;border-radius:8px;background:#fff9ec;color:#745c28;font-size:13px;line-height:1.5}
 .election-access-warning svg{flex:none;margin-top:1px}
 .election-access-warning b{display:block;margin-bottom:2px}
+.ballot-history-panel{display:grid;gap:14px}
+.ballot-history-privacy{display:flex;align-items:flex-start;gap:9px;padding:11px 13px;border:1px solid #e7ecdf;border-radius:8px;background:#f7f9f5;color:#66735f;font-size:12px;line-height:1.5}
+.ballot-history-privacy svg{flex:none;margin-top:1px;color:#66835f}
+.ballot-history-list{display:grid;gap:10px}
+.ballot-history-card{padding:14px 15px;border:1px solid #e9ede7;border-radius:9px;background:#fff}
+.ballot-history-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px}
+.ballot-history-card-head>div{display:grid;gap:5px;min-width:0}
+.ballot-history-card-head>div>b{font-size:14px;color:#2e352d}
+.ballot-history-card-head time{flex:none;color:#838a80;font-size:11px}
+.ballot-history-picks{display:grid;gap:7px;margin-top:12px;padding-top:11px;border-top:1px solid #eef0ec}
+.ballot-history-picks>span{color:#777f73;font-size:11px}
+.ballot-history-picks>div{display:flex;flex-wrap:wrap;gap:6px}
+.ballot-history-chip{padding:5px 9px;border-radius:999px;background:#f0f4ee;color:#496747;font-size:12px}
+@media(max-width:600px){.ballot-history-card-head{flex-direction:column;gap:6px}.ballot-history-card-head time{align-self:flex-start}}

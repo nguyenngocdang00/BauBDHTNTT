@@ -219,7 +219,9 @@ service cloud.firestore {
 
     // Read-only compatibility for ballots written by the earlier Cloud Function path.
     match /{path=**}/rounds/{roundId} {
-      allow read: if admin();
+      allow get: if admin() || (activeVoter()
+        && resource.data.voterId == get(userPath(request.auth.uid)).data.voterId);
+      allow list: if admin();
       allow delete: if admin();
       allow create, update: if false;
     }
