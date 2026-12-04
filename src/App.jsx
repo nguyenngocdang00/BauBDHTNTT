@@ -62,6 +62,13 @@ const fromBkkDateTimeInput = value => {
   return Number.isNaN(date.getTime()) ? null : Timestamp.fromDate(date)
 }
 
+// Lấy id của kỳ bầu cử từ đường dẫn tài liệu phiếu (phiếu trực tiếp ở elections/{electionId}/ballots/...,
+// phiếu cũ kiểu Cloud Function ở elections/{electionId}/ballots/{voterId}/rounds/{roundId}).
+const electionIdFromRef = ref => {
+  const parts = ref?.path ? String(ref.path).split('/') : []
+  return parts[1] || ''
+}
+
 function Avatar({ person, size = 'normal' }) { return <div className={`avatar ${person.color} ${size}`}>{person.initials}</div> }
 function parseCsvRows(text) {
   const source = text.replace(/^\uFEFF/, '')
@@ -165,16 +172,6 @@ function App() {
   const resultRunoff = [...runoffs].filter(item => (item.sourceRound || 1) === round).sort((a,b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0))[0] || null
   const adminRunoffTallies = runoffTalliesById[adminDisplayedRunoff?.id] || {}
   const resultRunoffTallies = runoffTalliesById[resultRunoff?.id] || {}
-  const memberRows = useMemo(() => {
-    const profilesByVoterId = new Map(members.filter(person => person.voterId).map(person => [person.voterId, person]))
-    const rosterIds = new Set(rosterRecords.map(person => person.id))
-    const fromRoster = rosterRecords.map(person => {
-      const profile = profilesByVoterId.get(person.id)
-      return { ...person, ...profile, id: person.id, active:person.active===true, pendingAccount: !profile, rosterRecord: true }
-    })
-    const profileOnly = members.filter(person => !person.voterId || !rosterIds.has(person.voterId)).map(person => ({ ...person, rosterRecord: false }))
-    return [...fromRoster, ...profileOnly]
-  }, [members, rosterRecords])
   const electionMemberRows = useMemo(() => {
     const profilesByVoterId = new Map(members.filter(person => person.voterId).map(person => [person.voterId, person]))
     const listElection=electionRecords.find(item=>item.id===memberListElectionId)
@@ -198,7 +195,6 @@ function App() {
   },[rosterMembers,electionVoterSearch])
   const roundTallies = talliesByRound[round] || {}
   const ranked = useMemo(() => candidates.filter(person => person.active !== false && (round === 1 || person.elected)).map(person => ({ ...person, votes: roundTallies[person.id] || 0 })).sort((a, b) => b.votes - a.votes), [candidates, roundTallies, round])
-  const filtered = ranked.filter(person => `${person.name} ${person.sector}`.toLowerCase().includes(query.toLowerCase()))
   const ballotCandidates = activeRunoff
     ? candidates.filter(person => activeRunoff.candidateIds?.includes(person.id))
     : candidates.filter(person => person.active !== false && (round === 1 || person.elected))
@@ -586,7 +582,7 @@ function App() {
       unsubs.push(onSnapshot(collectionGroup(db, 'rounds'), snap => {
         const result = {}
         snap.docs.forEach(item => {
-          if (item.ref.parent.parent?.id !== electionId) return
+          if (electionIdFromRef(item.ref) !== electionId) return
           const ballot = item.data()
           if (ballot.voterId && [1, 2].includes(ballot.round) && Array.isArray(ballot.candidateIds)) {
             result[ballot.voterId] = { ...(result[ballot.voterId] || {}), [ballot.round]: true }
@@ -626,7 +622,7 @@ function App() {
     const stopLegacyRounds=onSnapshot(collectionGroup(db,'rounds'),snap=>{
       const result={}
       snap.docs.forEach(item=>{
-        if(item.ref.parent.parent?.id!==memberListElectionId)return
+        if (electionIdFromRef(item.ref) !== memberListElectionId) return
         const ballot=item.data()
         if(ballot.voterId&&[1,2].includes(ballot.round)&&Array.isArray(ballot.candidateIds))result[ballot.voterId]={...(result[ballot.voterId]||{}),[ballot.round]:true}
       })
@@ -779,7 +775,7 @@ function App() {
         const updateTallies = () => {
           const totals = {};
           [...directBallots, ...legacyBallots].forEach(ballot => {
-            if (ballot.ref.parent.parent?.id && ballot.ref.parent.parent.id !== electionId) return
+            if (electionIdFromRef(ballot.ref) !== electionId) return
             const data = ballot.data()
             if (data.round === targetRound && data.voterId && Array.isArray(data.candidateIds)) new Set(data.candidateIds).forEach(id => { totals[id] = (totals[id] || 0) + 1 })
           })
@@ -938,7 +934,7 @@ function App() {
     try {
       const existingBallots = await getDocs(collection(db, 'elections', electionId, 'ballots'))
       const legacyBallots = await getDocs(collectionGroup(db, 'rounds'))
-      if (!existingBallots.empty || legacyBallots.docs.some(ballot=>ballot.ref.parent.parent?.id===electionId)) return notify('Kỳ này đã có phiếu. Hãy tạo kỳ mới để giữ nguyên dữ liệu lịch sử.')
+      if (!existingBallots.empty || legacyBallots.docs.some(ballot=>electionIdFromRef(ballot.ref)===electionId)) return notify('Kỳ này đã có phiếu. Hãy tạo kỳ mới để giữ nguyên dữ liệu lịch sử.')
       await setDoc(doc(db, 'elections', electionId), {
         ...payload,
         status: election?.status || 'closed',
@@ -1027,7 +1023,7 @@ function App() {
         await batch.commit()
       }
       const legacyRounds=await getDocs(collectionGroup(db,'rounds'))
-      const legacyDocs=legacyRounds.docs.filter(item=>item.ref.parent.parent?.id===electionId)
+      const legacyDocs=legacyRounds.docs.filter(item=>electionIdFromRef(item.ref)===electionId)
       for(let offset=0;offset<legacyDocs.length;offset+=450){
         const batch=writeBatch(db)
         legacyDocs.slice(offset,offset+450).forEach(item=>batch.delete(item.ref))
@@ -1072,7 +1068,7 @@ function App() {
       if (!electionSnap.exists()) return notify('Nhiệm kỳ đã bị xóa hoặc không còn tồn tại.')
       if (activeElectionSnap.exists()&&activeElectionSnap.data().electionId===electionToDeleteId) return notify('Đây là kỳ đang hoạt động. Hãy chuyển sang kỳ khác trước khi xóa.')
       const data=electionSnap.data()
-      const legacyForElection=legacyRounds.docs.filter(item=>item.ref.parent.parent?.id===electionToDeleteId)
+      const legacyForElection=legacyRounds.docs.filter(item=>electionIdFromRef(item.ref)===electionToDeleteId)
       const hasElectionHistory=data.status==='open'||data.activeRound!==1||(data.round1VotedCount||0)>0||(data.round2VotedCount||0)>0||data.round1Finalized===true||data.round2Finalized===true||[...(data.round1CandidateIds||[]),...(data.round2CandidateIds||[]),...(data.round1WinnerIds||[]),...(data.round2WinnerIds||[])].length>0||Object.keys(data.roles||{}).length>0
       if (hasElectionHistory||!ballots.empty||!candidateDocs.empty||!runoffDocs.empty||!round1Tallies.empty||!round2Tallies.empty||legacyForElection.length) return notify('Chưa xóa được: nhiệm kỳ vẫn còn dữ liệu. Hãy dùng “Đặt lại dữ liệu kỳ này”, sau đó thử lại.')
       if(!voterDocs.empty){for(let offset=0;offset<voterDocs.docs.length;offset+=450){const batch=writeBatch(db);voterDocs.docs.slice(offset,offset+450).forEach(item=>batch.delete(item.ref));await batch.commit()}}
@@ -1270,7 +1266,7 @@ function App() {
       ])
       const totals = {};
       [...ballotSnapshot.docs, ...legacySnapshot.docs].forEach(ballot => {
-        if (ballot.ref.parent.parent?.id && ballot.ref.parent.parent.id !== electionId) return
+        if (electionIdFromRef(ballot.ref) !== electionId) return
         const data = ballot.data()
         if (data.round === targetRound && data.voterId && Array.isArray(data.candidateIds)) new Set(data.candidateIds).forEach(id => { totals[id] = (totals[id] || 0) + 1 })
       })
@@ -1521,7 +1517,11 @@ function BallotHistoryPanel({isAdmin,elections,electionId,setElectionId,records,
   const selectedElection=elections.find(item=>item.id===electionId)
   const deduplicated=new Map()
   for(const record of records){
-    const key=record.runoffId?`${record.electionId}:runoff:${record.runoffId}`:`${record.electionId}:round:${record.round}`
+    // Mỗi phiếu (cử tri + vòng, hoặc cử tri + đợt phụ) là một record riêng;
+    // phiếu cũ (legacy) và phiếu trực tiếp của cùng cử tri/vòng được gộp làm một, ưu tiên bản trực tiếp.
+    const key=record.runoffId
+      ?`${record.electionId}:runoff:${record.runoffId}:${record.voterId||''}`
+      :`${record.electionId}:round:${record.voterId||''}:${record.round}`
     const previous=deduplicated.get(key)
     if(!previous||previous.legacy&&!record.legacy)deduplicated.set(key,record)
   }
