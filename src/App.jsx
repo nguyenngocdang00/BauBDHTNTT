@@ -569,7 +569,7 @@ function App() {
       unsubs.push(onSnapshot(collection(db, 'elections', electionId, 'voters'), snap => setElectionVoterRecords(snap.docs.map(item=>({id:item.id,...item.data()}))), fail))
       unsubs.push(onSnapshot(collection(db, 'users'), snap => setMembers(snap.docs.map(item => ({ id: item.id, ...item.data() })).filter(item => item.role !== 'admin')), fail))
       unsubs.push(onSnapshot(collection(db, 'voterRoster'), snap => setRosterRecords(snap.docs.map(item => ({ id: item.id, ...item.data() }))), fail))
-      unsubs.push(onSnapshot(collection(db, 'elections', electionId, 'ballots'), snap => {
+      unsubs.push(onSnapshot(collection(db, 'elections', electionId, 'ballots'), async snap => {
         const result = {}
         snap.docs.forEach(item => {
           const ballot = item.data()
@@ -577,18 +577,16 @@ function App() {
             result[ballot.voterId] = { ...(result[ballot.voterId] || {}), [ballot.round]: true }
           }
         })
-        setBallotStatus(current => ({ ...current, ...result }))
-      }, fail))
-      unsubs.push(onSnapshot(collectionGroup(db, 'rounds'), snap => {
-        const result = {}
-        snap.docs.forEach(item => {
+        // Tách riêng state update để tránh merge dữ liệu cũ (legacy) bị nhầm
+        const legacySnapshot = await getDocs(collectionGroup(db, 'rounds'))
+        legacySnapshot.docs.forEach(item => {
           if (electionIdFromRef(item.ref) !== electionId) return
           const ballot = item.data()
           if (ballot.voterId && [1, 2].includes(ballot.round) && Array.isArray(ballot.candidateIds)) {
             result[ballot.voterId] = { ...(result[ballot.voterId] || {}), [ballot.round]: true }
           }
         })
-        setBallotStatus(current => ({ ...current, ...result }))
+        setBallotStatus(result)
       }, fail))
     }
     for (const tallyRound of [1, 2]) {
@@ -1517,6 +1515,11 @@ function BallotHistoryPanel({isAdmin,elections,electionId,setElectionId,records,
   const selectedElection=elections.find(item=>item.id===electionId)
   const deduplicated=new Map()
   for(const record of records){
+    // Chỉ lấy phiếu thuộc đúng kỳ đang chọn
+    if (record.electionId !== electionId) continue;
+    // Chỉ lấy phiếu có dữ liệu lựa chọn hợp lệ (loại bỏ phiếu rỗng)
+    if (!record.candidateIds || record.candidateIds.length === 0) continue;
+
     // Mỗi phiếu (cử tri + vòng, hoặc cử tri + đợt phụ) là một record riêng;
     // phiếu cũ (legacy) và phiếu trực tiếp của cùng cử tri/vòng được gộp làm một, ưu tiên bản trực tiếp.
     const key=record.runoffId
