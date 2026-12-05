@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Bell, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Download, Copy, LayoutDashboard, LogOut, Search, ShieldCheck, SlidersHorizontal, Users, Vote, X, Check, Clock3, ArrowUpRight, Menu, Settings, CalendarDays, History } from 'lucide-react'
+import { Bell, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Download, Copy, LayoutDashboard, LogOut, Search, ShieldCheck, SlidersHorizontal, Users, Vote, X, Check, Clock3, ArrowUpRight, Menu, Settings, CalendarDays, History, MonitorPlay, Eye, EyeOff, PartyPopper } from 'lucide-react'
 import { firebaseConfigured, auth, db } from './firebase.js'
+import ResultsDisplay from './ResultsDisplay.jsx'
 import { GoogleAuthProvider, onAuthStateChanged, signInAnonymously, signInWithPopup, signOut } from 'firebase/auth'
 import { addDoc, collection, collectionGroup, deleteDoc, deleteField, doc, getDoc, getDocs, onSnapshot, runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc, writeBatch } from 'firebase/firestore'
 
@@ -89,7 +90,7 @@ function parseCsvRows(text) {
   if (value || row.length) { row.push(value); rows.push(row) }
   return rows
 }
-function App() {
+function MainApp() {
   const [tab, setTab] = useState('dashboard')
   const [round, setRound] = useState(1)
   const [selected, setSelected] = useState([])
@@ -194,7 +195,17 @@ function App() {
     return rosterMembers.filter(person=>normalizeText(`${person.name||''} ${person.sector||''}`).includes(search))
   },[rosterMembers,electionVoterSearch])
   const roundTallies = talliesByRound[round] || {}
-  const ranked = useMemo(() => candidates.filter(person => person.active !== false && (round === 1 || person.elected)).map(person => ({ ...person, votes: roundTallies[person.id] || 0 })).sort((a, b) => b.votes - a.votes), [candidates, roundTallies, round])
+  const ranked = useMemo(() => candidates
+    .filter(person => person.active !== false && (round === 1 || person.elected))
+    .map(person => ({ ...person, votes: roundTallies[person.id] || 0 }))
+    .sort((a, b) => {
+      const aWinner = (round === 1 ? a.elected : (election?.round2WinnerIds || []).includes(a.id));
+      const bWinner = (round === 1 ? b.elected : (election?.round2WinnerIds || []).includes(b.id));
+
+      if (aWinner !== bWinner) return aWinner ? -1 : 1;
+      if (b.votes !== a.votes) return b.votes - a.votes;
+      return String(a.name || '').localeCompare(String(b.name || ''), 'vi');
+    }), [candidates, roundTallies, round, election?.round2WinnerIds])
   const ballotCandidates = activeRunoff
     ? candidates.filter(person => activeRunoff.candidateIds?.includes(person.id))
     : candidates.filter(person => person.active !== false && (round === 1 || person.elected))
@@ -1426,6 +1437,41 @@ function App() {
     } catch (error) { notify(`Không chốt được kết quả vòng phụ: ${error.message}`) }
     finally { setSavingRunoff(false) }
   }
+  // Màn hình phụ (cửa sổ pop-up độc lập). Điều khiển qua BroadcastChannel 'election_display'.
+  const displayChannelRef = useRef(null)
+  const displayWindowRef = useRef(null)
+  const [displayOpen, setDisplayOpen] = useState(false)
+  const [displayWaiting, setDisplayWaiting] = useState(false)
+  const postDisplay = message => { try { displayChannelRef.current?.postMessage(message) } catch { /* ignore */ } }
+  useEffect(() => {
+    if (!('BroadcastChannel' in window)) return
+    const channel = new BroadcastChannel('election_display')
+    displayChannelRef.current = channel
+    channel.onmessage = event => {
+      const data = event.data || {}
+      if (data.type === 'DISPLAY_READY') setDisplayOpen(true)
+      else if (data.type === 'DISPLAY_CLOSE') setDisplayOpen(false)
+      else if (data.type === 'STATE_SYNC') setDisplayWaiting(Boolean(data.waiting))
+    }
+    return () => { try { channel.close() } catch { /* ignore */ } displayChannelRef.current = null }
+  }, [])
+  useEffect(() => { if (displayOpen) postDisplay({ type: 'SET_ROUND', round }) }, [round, displayOpen])
+  useEffect(() => { if (displayOpen) postDisplay({ type: 'SET_WAITING', waiting: displayWaiting }) }, [displayWaiting, displayOpen])
+  const openDisplayScreen = () => {
+    const url = `${window.location.origin}${window.location.pathname}#/display?electionId=${encodeURIComponent(electionId)}`
+    const popup = window.open(url, 'election_display', 'width=1600,height=900')
+    if (popup) { displayWindowRef.current = popup; setDisplayOpen(true) }
+    else notify('Trình duyệt chặn cửa sổ pop-up. Hãy cho phép pop-up rồi thử lại.')
+  }
+  const closeDisplayScreen = () => {
+    try { displayWindowRef.current?.close() } catch { /* ignore */ }
+    displayWindowRef.current = null
+    setDisplayOpen(false)
+  }
+  const announceWinners = () => {
+    postDisplay({ type: 'ANNOUNCE_WINNERS' })
+    notify('Đã gửi hiệu ứng công bố người trúng cử tới màn hình phụ.')
+  }
   const nav = [
     { key: 'dashboard', label: 'Tổng quan', icon: LayoutDashboard },
     { key: 'vote', label: 'Bầu chọn', icon: Vote, dot: true },
@@ -1453,7 +1499,7 @@ function App() {
     </aside>
     {menuOpen && <button className="scrim" aria-label="Đóng menu" onClick={() => setMenuOpen(false)}/>}
     <main className="main-area">
-      <header className="topbar"><div className="crumb"><button className="hamburger" onClick={() => setMenuOpen(true)}><Menu size={20}/></button><span>Cổng thông tin</span><ChevronRight size={15}/><b>{nav.find(item => item.key === tab)?.label || 'Tổng quan'}</b></div><div className="top-actions"><span className="cycle-pill"><i/> {activeRunoff ? 'ĐANG BỎ PHIẾU PHỤ' : election?.completed ? 'ĐÃ HOÀN TẤT' : election?.status === 'open' ? 'ĐANG DIỄN RA' : election?.activeRound>1||election?.round1Finalized||election?.round1VotedCount ? 'ĐANG ĐÓNG' : 'CHƯA MỞ'}</span><button className="icon-button" onClick={() => notify('Bạn không có thông báo mới.')}><Bell size={18}/></button><div className="top-divider"/><button className="top-profile" onClick={logout}><Avatar person={{ initials: (profile.name || authUser.displayName || 'H').split(/\s+/).slice(-2).map(x=>x[0]).join('').toUpperCase(), color: 'olive' }} size="small"/><ChevronDown size={14}/></button></div></header>
+      <header className="topbar"><div className="crumb"><button className="hamburger" onClick={() => setMenuOpen(true)}><Menu size={20}/></button><span>Cổng thông tin</span><ChevronRight size={15}/><b>{nav.find(item => item.key === tab)?.label || 'Tổng quan'}</b></div><div className="top-actions">{tab === 'results' && <button className={`display-open-button ${displayOpen ? 'open' : ''}`} onClick={displayOpen ? closeDisplayScreen : openDisplayScreen}><MonitorPlay size={16}/>{displayOpen ? 'Màn hình phụ · Đang mở' : 'Màn hình phụ'}</button>}<span className="cycle-pill"><i/> {activeRunoff ? 'ĐANG BỎ PHIẾU PHỤ' : election?.completed ? 'ĐÃ HOÀN TẤT' : election?.status === 'open' ? 'ĐANG DIỄN RA' : election?.activeRound>1||election?.round1Finalized||election?.round1VotedCount ? 'ĐANG ĐÓNG' : 'CHƯA MỞ'}</span><button className="icon-button" onClick={() => notify('Bạn không có thông báo mới.')}><Bell size={18}/></button><div className="top-divider"/><button className="top-profile" onClick={logout}><Avatar person={{ initials: (profile.name || authUser.displayName || 'H').split(/\s+/).slice(-2).map(x=>x[0]).join('').toUpperCase(), color: 'olive' }} size="small"/><ChevronDown size={14}/></button></div></header>
       <div className="content">
         <div className="welcome-line"><div><div className="eyebrow"><span>✳</span> ĐOÀN GIOAN BAOTIXITA · GIÁO XỨ BẢO SƠN</div><h1>{tab === 'dashboard' ? `Xin chào, ${profile.name || authUser.displayName || 'Huynh trưởng'}` : tab === 'vote' ? 'Phiếu bầu của bạn' : tab === 'results' ? 'Kết quả bầu chọn' : tab === 'history' ? 'Lịch sử phiếu' : tab === 'roles' ? 'Phân công chức vụ' : tab === 'election' ? 'Cấu hình kỳ bầu cử' : 'Danh sách Huynh trưởng'} <span className="wave">✦</span></h1><p>Dữ liệu bầu cử được cập nhật trực tiếp từ Firebase.</p></div><button className="help-button" onClick={() => notify('Liên hệ admin đoàn để được hỗ trợ.')}><CircleHelp size={16}/> Hướng dẫn bầu chọn</button></div>
         <div className="election-banner"><div className="banner-pattern"/><div className="banner-icon"><Vote size={21}/></div><div className="banner-copy"><span className="banner-kicker">KỲ BẦU CỬ · {election?.term || 'Nhiệm kỳ chưa thiết lập'}</span><b>{election?.name || 'Bầu chọn Ban điều hành Xứ đoàn'}</b><span>{election?.description || 'Theo dõi kỳ bầu cử được cấu hình bởi admin đoàn.'}</span></div><div className="banner-separator"/><div className="banner-deadline"><span>TRẠNG THÁI</span><b>{activeRunoff ? 'Vòng phụ' : election?.completed ? 'Đã hoàn tất' : election?.status === 'open' ? `Vòng ${election.activeRound}` : election?.activeRound>1||election?.round1Finalized||election?.round1VotedCount ? `Vòng ${election.activeRound} đã đóng` : 'Chưa mở'}</b><span>{(activeRunoff?.endsAt || election?.endsAt)?.toDate ? `Kết thúc ${(activeRunoff?.endsAt || election.endsAt).toDate().toLocaleString('vi-VN')}` : election?.completed ? 'Đã chốt kết quả toàn kỳ' : election?.status==='open'?'Đang nhận phiếu':'Hiện không nhận phiếu'}</span></div><button className="banner-cta" onClick={() => { setTab('vote'); setSelected([]) }} disabled={activeRunoff ? runoffVoted : election?.status !== 'open' || votedRounds[election?.activeRound]}> {activeRunoff ? runoffVoted ? 'Đã bỏ phiếu phụ' : 'Bỏ phiếu phụ' : election?.completed ? 'Đã hoàn tất' : election?.status === 'open' ? votedRounds[election.activeRound] ? 'Đã bỏ phiếu' : 'Bắt đầu bầu chọn' : election?.activeRound>1||election?.round1Finalized||election?.round1VotedCount ? 'Kỳ đã đóng' : 'Chờ kỳ bầu cử'} <ArrowUpRight size={16}/></button></div>
@@ -1494,7 +1540,7 @@ function App() {
         {tab==='vote'&&!isAdmin&&electionAccess===false&&<div className="election-access-warning"><ShieldCheck size={17}/><span><b>Bạn chưa được thêm vào danh sách cử tri của kỳ này.</b> Liên hệ admin đoàn để được cập nhật danh sách. Quyền bỏ phiếu của các kỳ khác không bị ảnh hưởng.</span></div>}
         {tab === 'vote' && <div className="vote-layout"><section className="panel ballot-panel"><div className="ballot-top"><div><span className="banner-kicker">{activeRunoff ? `PHIẾU PHỤ · VÒNG ${activeRunoff.sourceRound}` : `PHIẾU BẦU CỬ · VÒNG ${round}`}</span><h2>{activeRunoff ? `Chọn ${activeRunoff.seats} người trong nhóm hòa phiếu` : round === 1 ? `Chọn ${round1Seats} thành viên Ban điều hành` : `Chọn ${round2Seats} thành viên Ban Thường vụ`}</h2><p>{activeRunoff ? 'Đây là phiếu phụ riêng. Phiếu vòng 1 đã gửi không bị thay đổi.' : round === 1 ? `Chọn ${round1Seats} Huynh trưởng mà bạn tín nhiệm. Bạn có thể tự bầu cho mình.` : `Chọn ${round2Seats} người trong danh sách ${round1Seats} thành viên đã trúng cử.`}</p></div>{!activeRunoff && <div className="round-switch"><button className={round===1?'selected':''} onClick={() => {setRound(1);setSelected([])}}>Vòng 1</button><button className={round===2?'selected':''} onClick={() => {setRound(2);setSelected([])}}>Vòng 2</button></div>}</div><div className="ballot-toolbar"><label className="search-box"><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Tìm kiếm Huynh trưởng..."/></label><button className="filter-button"><SlidersHorizontal size={15}/> Tất cả ngành <ChevronDown size={14}/></button><span className="selection-count">Đã chọn <b>{selected.length}</b> / {maxSelection}</span></div><div className="candidate-grid">{ballotCandidates.filter(person=>`${person.name} ${person.sector}`.toLowerCase().includes(query.toLowerCase())).map(person=><button key={person.id} className={`candidate-card ${selected.includes(person.id)?'chosen':''}`} onClick={()=>selectCandidate(person.id)}><Avatar person={person}/><span className="candidate-name"><b>{person.name}</b><small>{person.sector}</small></span><span className={`checkbox ${selected.includes(person.id)?'checked':''}`}>{selected.includes(person.id)&&<Check size={13}/>}</span></button>)}</div><div className="ballot-footer"><span><ShieldCheck size={16}/> Phiếu được lưu an toàn; admin đoàn có thể rà soát theo người bỏ phiếu</span><button className="primary-button" onClick={submitBallot}>Xác nhận {activeRunoff ? 'phiếu phụ' : 'phiếu bầu'} <ChevronRight size={16}/></button></div></section><aside className="panel ballot-aside"><div className="aside-icon"><ClipboardList size={20}/></div><h3>Hướng dẫn bỏ phiếu</h3><ol><li><span>1</span><p>Chọn đúng <b>{maxSelection} Huynh trưởng</b> mà bạn tín nhiệm.</p></li><li><span>2</span><p>Bạn có thể <b>tự chọn chính mình</b> trong danh sách.</p></li><li><span>3</span><p>Kiểm tra lựa chọn trước khi nhấn xác nhận.</p></li><li><span>4</span><p>Sau khi gửi, phiếu bầu <b>không thể chỉnh sửa</b>.</p></li></ol><div className="aside-note"><ShieldCheck size={15}/><span>{activeRunoff ? 'Mỗi HDT chỉ được gửi một phiếu cho đợt phụ này.' : 'Mỗi Huynh trưởng chỉ được bỏ phiếu một lần trong mỗi vòng.'}</span></div><div className="aside-deadline"><Clock3 size={16}/><span>Hạn bỏ phiếu<b>{(activeRunoff?.endsAt || election?.endsAt)?.toDate ? (activeRunoff?.endsAt || election.endsAt).toDate().toLocaleString('vi-VN', { timeZone: 'Asia/Bangkok' }) : 'Chưa thiết lập'}</b></span></div></aside></div>}
         {tab === 'results' && <>
-          <section className="panel results-panel"><div className="results-header"><div><span className="banner-kicker">KỲ BẦU CỬ · {election?.term || 'Nhiệm kỳ chưa thiết lập'}</span><h2>Kết quả vòng {round}</h2><p>Công khai đầy đủ số phiếu của từng ứng viên.</p></div><button className="outline-button" onClick={downloadElectionMinutes}><Download size={16}/> Tải biên bản CSV</button></div><div className="result-tabs"><button className={round===1?'selected':''} onClick={()=>setRound(1)}>Vòng 1 · Bầu {round1Seats} thành viên</button><button className={round===2?'selected':''} onClick={()=>setRound(2)}>Vòng 2 · Bầu {round2Seats}</button></div><div className="table-wrap"><table><thead><tr><th>HẠNG</th><th>HUYNH TRƯỞNG</th><th>NGÀNH</th><th>SỐ PHIẾU</th><th>TỶ LỆ PHIẾU</th><th>KẾT QUẢ</th></tr></thead><tbody>{ranked.map((person,index)=><tr key={person.id}><td><span className={`rank ${index<maxSelection?'first':''}`}>{String(index+1).padStart(2,'0')}</span></td><td><div className="person-cell"><Avatar person={person} size="small"/><b>{person.name}</b></div></td><td><span className="sector-chip">{person.sector.replace('Ngành ','')}</span></td><td><b>{person.votes}</b> phiếu</td><td><div className="result-vote"><ProgressBar value={Math.round(person.votes/(ranked[0]?.votes || 1)*100)} color={index<maxSelection?'green':'gray'}/><span>{Math.round(person.votes/(voterCount || 1)*100)}%</span></div></td><td><span className={`status-chip ${resultStatus(person,index)==="Trúng cử"||resultStatus(person,index)==="Đang dẫn đầu"?"elected":"pending"}`}>{resultStatus(person,index)}</span></td></tr>)}</tbody></table></div><div className="aside-note">Admin chốt danh sách trúng cử trong mục “Kỳ bầu cử” sau khi xử lý mọi trường hợp hòa phiếu.</div></section>
+          <section className="panel results-panel"><div className="results-header"><div><span className="banner-kicker">KỲ BẦU CỬ · {election?.term || 'Nhiệm kỳ chưa thiết lập'}</span><h2>Kết quả vòng {round}</h2><p>Công khai đầy đủ số phiếu của từng ứng viên.</p></div><div className="results-header-actions"><button className={`outline-button display-waiting-toggle ${displayWaiting ? 'active' : ''}`} onClick={() => setDisplayWaiting(value => !value)}>{displayWaiting ? <EyeOff size={16}/> : <Eye size={16}/>} {displayWaiting ? 'Đang che số phiếu' : 'Màn hình chờ'}</button><button className="outline-button" onClick={announceWinners}><PartyPopper size={16}/> Công bố trúng cử</button><button className="outline-button" onClick={downloadElectionMinutes}><Download size={16}/> Tải biên bản CSV</button></div></div><div className="result-tabs"><button className={round===1?'selected':''} onClick={()=>setRound(1)}>Vòng 1 · Bầu {round1Seats} thành viên</button><button className={round===2?'selected':''} onClick={()=>setRound(2)}>Vòng 2 · Bầu {round2Seats}</button></div><div className="table-wrap"><table><thead><tr><th>HẠNG</th><th>HUYNH TRƯỞNG</th><th>NGÀNH</th><th>SỐ PHIẾU</th><th>TỶ LỆ PHIẾU</th><th>KẾT QUẢ</th></tr></thead><tbody>{ranked.map((person,index)=><tr key={person.id}><td><span className={`rank ${index<maxSelection?'first':''}`}>{String(index+1).padStart(2,'0')}</span></td><td><div className="person-cell"><Avatar person={person} size="small"/><b>{person.name}</b></div></td><td><span className="sector-chip">{person.sector.replace('Ngành ','')}</span></td><td><b>{person.votes}</b> phiếu</td><td><div className="result-vote"><ProgressBar value={Math.round(person.votes/(ranked[0]?.votes || 1)*100)} color={index<maxSelection?'green':'gray'}/><span>{Math.round(person.votes/(voterCount || 1)*100)}%</span></div></td><td><span className={`status-chip ${resultStatus(person,index)==="Trúng cử"||resultStatus(person,index)==="Đang dẫn đầu"?"elected":"pending"}`}>{resultStatus(person,index)}</span></td></tr>)}</tbody></table></div><div className="aside-note">Admin chốt danh sách trúng cử trong mục “Kỳ bầu cử” sau khi xử lý mọi trường hợp hòa phiếu.</div></section>
           {resultRunoff?.status==='closed'&&<RunoffPublicResults runoff={resultRunoff} candidates={candidates} originalTallies={talliesByRound[resultRunoff.sourceRound||1]||{}} runoffTallies={resultRunoffTallies}/>}
         </>}
         {tab === 'history' && <BallotHistoryPanel isAdmin={isAdmin} elections={electionRecords} electionId={ballotHistoryElectionId} setElectionId={setBallotHistoryElectionId} records={isAdmin?adminBallotHistory:personalBallotHistory} candidateNames={historyCandidateNames}/>}
@@ -1650,5 +1696,15 @@ function StatCard({icon,tint,label,value,suffix,change,note,progress,badge}){ret
 function ProgressBar({value,color}){return <div className={`progress-bar ${color}`}><i style={{width:`${value}%`}}/></div>}
 function PanelTitle({title,subtitle,action,onAction}){return <div className="panel-title"><div><h3>{title}</h3><p>{subtitle}</p></div><button onClick={onAction}>{action}<ChevronRight size={14}/></button></div>}
 function Activity({color,icon,title,detail,time}){return <div className="activity-row"><div className={`activity-icon ${color}`}>{icon}</div><div><b>{title}</b><p>{detail}</p><small>{time}</small></div></div>}
+
+function App() {
+  const hash = window.location.hash
+  // Route riêng cho màn hình phụ trình chiếu (không sidebar, không menu quản trị).
+  if (hash === '#/display' || hash.startsWith('#/display?')) {
+    const params = new URLSearchParams(hash.includes('?') ? hash.slice(hash.indexOf('?') + 1) : '')
+    return <ResultsDisplay electionId={params.get('electionId') || 'current'} />
+  }
+  return <MainApp />
+}
 
 export default App
