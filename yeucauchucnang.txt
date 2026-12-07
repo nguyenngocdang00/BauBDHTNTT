@@ -1,0 +1,28 @@
+ Để xây dựng chức năng "Quản trị danh bạ" (Quản lý toàn bộ danh sách Huynh trưởng - HDT) dành riêng cho admin, chúng ta sẽ thực hiện các bước sau:
+
+  1. Phân tích hiện trạng
+
+  Hiện tại, src/App.jsx quản lý danh sách HDT theo từng kỳ bầu cử thông qua:
+  - voterRoster (Firestore collection): Danh bạ chung (thông qua onSnapshot ở dòng 582).
+  - elections/{electionId}/voters: Danh sách cử tri của kỳ cụ thể.
+
+  2. Kế hoạch triển khai
+
+  Tôi sẽ thực hiện các bước sau để tạo tab Quản trị danh bạ:
+
+  1. Cập nhật nav: Thêm mục directory vào danh sách menu chỉ hiển thị khi isAdmin là true.
+  2. Tạo Component DirectoryPanel: Component mới này sẽ:
+     - Đọc từ collection voterRoster.
+     - Cho phép admin Thêm/Sửa/Xóa thông tin HDT trong danh bạ chung.
+     - Tính năng import/export danh sách chung.
+  3. Tích hợp vào App.jsx: Xử lý logic hiển thị tab mới này khi người dùng chọn.
+
+  ---
+
+  Bước 1: Chuẩn bị Component DirectoryPanel
+
+  Tôi cần tạo hoặc bổ sung logic quản lý voterRoster. Do bạn đã chọn phương án "Tab quản lý danh bạ chung", tôi sẽ thêm vào cấu trúc nav trong App.jsx.
+
+  Bạn có muốn tôi bắt đầu bằng việc thêm tab mới vào menu điều hướng nav không?
+
+  (Lưu ý: Để tránh thay đổi quá lớn làm hỏng ứng dụng, tôi sẽ thực hiện từng phần. Bạn có sẵn sàng để tôi chỉnh sửa src/App.jsx để thêm tab mới không?)
