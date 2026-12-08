@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Bell, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Database, Download, Copy, LayoutDashboard, LogOut, Search, ShieldCheck, SlidersHorizontal, Users, Vote, X, Check, Clock3, ArrowUpRight, Menu, Settings, CalendarDays, History, MonitorPlay, Eye, EyeOff, PartyPopper } from 'lucide-react'
-import { firebaseConfigured, auth, db } from './firebase.js'
-import ResultsDisplay from './ResultsDisplay.jsx'
-import { GoogleAuthProvider, onAuthStateChanged, signInAnonymously, signInWithPopup, signOut } from 'firebase/auth'
-import { addDoc, collection, collectionGroup, deleteDoc, deleteField, doc, getDoc, getDocs, onSnapshot, runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc, writeBatch } from 'firebase/firestore'
+import ResultsDisplay from './ResultsDisplay';
+import * as XLSX from 'xlsx';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { auth, db, firebaseConfigured } from './firebase';
+import { GoogleAuthProvider, signInWithPopup, signInAnonymously, signOut, onAuthStateChanged } from 'firebase/auth';
+import { collection, collectionGroup, doc, getDoc, getDocs, runTransaction, setDoc, updateDoc, writeBatch, serverTimestamp, Timestamp, deleteField, onSnapshot } from 'firebase/firestore';
+import { Search, LayoutDashboard, Vote, ClipboardList, History, CalendarDays, Database, Users, SlidersHorizontal, CircleHelp, ShieldCheck, LogOut, Menu, X, ChevronRight, ChevronDown, Bell, MonitorPlay, ArrowUpRight, Check, Clock3, Eye, EyeOff, PartyPopper, Download, Copy } from 'lucide-react';
 
 const roles = [
   { icon: '✳', title: 'Trưởng đoàn', category: 'Ban Thường vụ', color: 'coral' },
@@ -1696,7 +1697,35 @@ function BallotHistoryPanel({isAdmin,elections,electionId,setElectionId,records,
     <div className="results-header"><div><span className="banner-kicker">LỊCH SỬ BỎ PHIẾU</span><h2>{isAdmin?'Rà soát phiếu bầu':'Các phiếu bạn đã gửi'}</h2><p>{isAdmin?'Admin có thể xem danh tính người bỏ phiếu cùng các lựa chọn để đối chiếu.':'Chỉ bạn xem được danh sách lựa chọn đã gửi từ tài khoản này.'}</p></div>{isAdmin&&<label className="member-election-select"><span>Chọn kỳ bầu cử</span><select value={electionId} onChange={event=>setElectionId(event.target.value)}><option value="">Chọn kỳ</option>{elections.map(item=><option key={item.id} value={item.id}>{item.term?`${item.term} · `:''}{item.name||'Kỳ bầu cử'}</option>)}</select></label>}</div>
     {isAdmin&&<div className="ballot-history-privacy"><ShieldCheck size={16}/><span>Phiếu ở mục này có thể nhận diện người bỏ phiếu. Chỉ admin đoàn được xem; nội dung vẫn không cho phép sửa.</span></div>}
     {!isAdmin&&<div className="ballot-history-privacy"><ShieldCheck size={16}/><span>Lịch sử gồm phiếu vòng chính và vòng phụ của các kỳ mà tài khoản này đã tham gia.</span></div>}
-    {isAdmin&&electionId&&<div className="elected-summary"><b>{selectedElection?.term||selectedElection?.name||'Kỳ bầu cử'}</b><span>{rows.length} phiếu được ghi nhận</span></div>}
+    {isAdmin&&electionId&&<div className="elected-summary"><b>{selectedElection?.term||selectedElection?.name||'Kỳ bầu cử'}</b><span>{rows.length} phiếu được ghi nhận</span><button className="outline-button" onClick={()=>{
+        const ws = XLSX.utils.json_to_sheet(rows.map(item => ({
+            'Cử tri': item.voterName || item.voterId,
+            'Vòng': item.type === 'Vòng phụ' ? `Vòng phụ ${item.round}` : `Vòng ${item.round}`,
+            'Thời điểm': formatDate(item.submittedAt),
+            'Lựa chọn': (item.candidateIds || []).map(id => candidateNames[electionId]?.[id] || `ID ${id}`).join('; ')
+        })));
+
+        // Auto-size columns
+        const wscols = [{wch: 20}, {wch: 15}, {wch: 20}, {wch: 40}];
+        ws['!cols'] = wscols;
+
+        // Add styling for header
+        const range = XLSX.utils.decode_range(ws['!ref']);
+        for (let C = range.s.c; C <= range.e.c; ++C) {
+            const address = XLSX.utils.encode_col(C) + "1";
+            if (!ws[address]) continue;
+            ws[address].s = {
+                font: { bold: true, color: { rgb: "FFFFFF" } },
+                fill: { fgColor: { rgb: "4F81BD" } },
+                alignment: { horizontal: "center" }
+            };
+        }
+
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, "Lịch sử phiếu");
+        XLSX.writeFile(wb, `lich-su-phieu-${electionId}.xlsx`);
+        notify('Đã tải báo cáo lịch sử phiếu.');
+    }} style={{marginLeft:'10px'}}>Tải báo cáo Excel</button></div>}
     <div className="ballot-history-list">{rows.map((item,index)=>{
       const selectedNames=(item.candidateIds||[]).map(id=>candidateNames[item.electionId]?.[id]||`Ứng viên (${id})`)
       return <article className="ballot-history-card" key={`${item.electionId}-${item.type}-${item.runoffId||item.round}-${item.voterId||index}`}>

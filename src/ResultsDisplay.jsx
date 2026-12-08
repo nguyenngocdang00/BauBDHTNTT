@@ -203,55 +203,49 @@ export default function ResultsDisplay({ electionId = 'current' }) {
       {authReady && !error && (
         <div className="display-main">
           <section className="display-left">
-            <div className="display-panel panel">
-              <div className="display-panel-title">Xếp hạng số phiếu &amp; tỷ lệ (%)</div>
-              <div className="dbar-chart">
-                {ranked.map((person, index) => {
-                  const winner = winnerIds.includes(person.id)
-                  const tie = tieIds.includes(person.id)
-                  const widthPct = Math.max(2, Math.round((person.votes / maxVotes) * 100))
-                  return (
-                    <div className="dbar-row" key={person.id}>
-                      <span className="dbar-rank">{index + 1}</span>
-                      <span className="dbar-name" title={person.name}>{person.name}</span>
-                      <div className="dbar-track">
-                        <i className={`dbar-fill ${winner ? 'winner' : tie ? 'tie' : ''}`} style={{ width: `${widthPct}%` }} />
-                        {thresholdVotes > 0 && !winner && person.votes === thresholdVotes && <i className="dbar-threshold" style={{ left: `${(thresholdVotes / maxVotes) * 100}%`, opacity: waiting ? 0 : 1 }} />}
-                        <span className="dbar-label">{waiting ? '——' : `${person.votes} phiếu · ${totalVotes ? Math.round((person.votes / totalVotes) * 100) : 0}%`}</span>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-              <div className="display-legend">
-                <span><i className="swatch winner" /> Nhóm trúng cử theo chỉ tiêu vòng</span>
-                <span><i className="swatch tie" /> Hòa phiếu ở ranh giới ngưỡng</span>
-                <span><i className="swatch other" /> Ứng viên khác</span>
-              </div>
-            </div>
-            <div className="display-panel panel">
-              <div className="display-panel-title">Phân bổ tỷ trọng phiếu bầu</div>
-              <Donut rows={ranked} totalVotes={totalVotes} waiting={waiting} />
-            </div>
-          </section>
-          <section className="display-right">
-            <div className="display-panel panel">
-              <div className="display-panel-title">Chi tiết từng ứng viên</div>
+            <div className="display-panel-title">Xếp hạng số phiếu &amp; tỷ lệ (%)</div>
+            <div className="dbar-chart">
               {ranked.map((person, index) => {
                 const winner = winnerIds.includes(person.id)
                 const tie = tieIds.includes(person.id)
+                const widthPct = Math.max(2, Math.round((person.votes / maxVotes) * 100))
                 return (
-                  <div className={`dcard ${winner ? 'winner' : ''} ${tie ? 'tie' : ''}`} key={person.id}>
-                    <div className="dcard-head"><span className="dcard-rank">#{index + 1}</span><span className={`status-chip ${winner ? 'elected' : 'pending'}`}>{winner ? 'Trúng cử' : 'Chưa trúng cử'}</span></div>
-                    <div className="dcard-person">
-                      <div className="dcard-avatar" style={{ background: AVATAR_COLORS[index % AVATAR_COLORS.length] }}>{person.initials}</div>
-                      <div><b>{person.name}</b><small>{person.sector || '—'}</small></div>
+                  <div className="dbar-row" key={person.id}>
+                    <span className="dbar-rank">{index + 1}</span>
+                    <span className="dbar-name" title={person.name}>{person.name}</span>
+                    <div className="dbar-track">
+                      <i className={`dbar-fill ${winner ? 'winner' : tie ? 'tie' : ''}`} style={{ width: `${widthPct}%` }} />
+                      {thresholdVotes > 0 && !winner && person.votes === thresholdVotes && <i className="dbar-threshold" style={{ left: `${(thresholdVotes / maxVotes) * 100}%`, opacity: waiting ? 0 : 1 }} />}
+                      <span className="dbar-label">{waiting ? '——' : `${person.votes} phiếu · ${totalVotes ? Math.round((person.votes / totalVotes) * 100) : 0}%`}</span>
                     </div>
-                    <div className="dcard-stats"><b>{waiting ? '——' : `${person.votes} phiếu`}</b><span>{waiting ? '——' : `${totalVotes ? Math.round((person.votes / totalVotes) * 100) : 0}%`}</span></div>
                   </div>
                 )
               })}
             </div>
+            <div className="display-legend">
+              <span><i className="swatch winner" /> Nhóm trúng cử theo chỉ tiêu vòng</span>
+              <span><i className="swatch tie" /> Hòa phiếu ở ranh giới ngưỡng</span>
+              <span><i className="swatch other" /> Ứng viên khác</span>
+            </div>
+            <div className="display-panel-title">Phân bổ tỷ trọng phiếu bầu</div>
+            <Donut rows={ranked} totalVotes={totalVotes} waiting={waiting} />
+          </section>
+          <section className="display-right">
+            <div className="display-panel-title">Chi tiết từng ứng viên</div>
+            {ranked.map((person, index) => {
+              const winner = winnerIds.includes(person.id)
+              const tie = tieIds.includes(person.id)
+              return (
+                <div className={`dcard ${winner ? 'winner' : ''} ${tie ? 'tie' : ''}`} key={person.id}>
+                  <div className="dcard-head"><span className="dcard-rank">#{index + 1}</span><span className={`status-chip ${winner ? 'elected' : 'pending'}`}>{winner ? 'Trúng cử' : 'Chưa trúng cử'}</span></div>
+                  <div className="dcard-person">
+                    <div className="dcard-avatar" style={{ background: AVATAR_COLORS[index % AVATAR_COLORS.length] }}>{person.initials}</div>
+                    <div><b>{person.name}</b><small>{person.sector || '—'}</small></div>
+                  </div>
+                  <div className="dcard-stats"><b>{waiting ? '——' : `${person.votes} phiếu`}</b><span>{waiting ? '——' : `${totalVotes ? Math.round((person.votes / totalVotes) * 100) : 0}%`}</span></div>
+                </div>
+              )
+            })}
           </section>
         </div>
       )}
@@ -278,7 +272,7 @@ function Donut({ rows, totalVotes, waiting }) {
         <g transform={`rotate(-90 ${size / 2} ${size / 2})`}>
           <circle cx={size / 2} cy={size / 2} r={radius} fill="none" strokeWidth={26} stroke={DONUT_COLORS[0]} strokeDasharray={`${circumference} ${circumference}`} strokeDashoffset={0} opacity={0.15} />
           {segments.map(segment => segment.fraction > 0 && (
-            <circle key={segment.id} cx={size / 2} cy={size / 2} r={radius} fill="none" strokeWidth={26} stroke={DONUT_COLORS[segment.id % DONUT_COLORS.length]} strokeDasharray={`${Math.max(0, segment.fraction * circumference - 0.5)} ${Math.max(0.5, circumference - Math.max(0, segment.fraction * circumference - 0.5))}`} strokeDashoffset={-segment.start} />
+            <circle key={segment.id} cx={size / 2} cy={size / 2} r={radius} fill="none" strokeWidth={26} stroke={DONUT_COLORS[rows.findIndex(p => p.id === segment.id) % DONUT_COLORS.length]} strokeDasharray={`${Math.max(0, segment.fraction * circumference - 0.5)} ${Math.max(0.5, circumference - Math.max(0, segment.fraction * circumference - 0.5))}`} strokeDashoffset={-segment.start} />
           ))}
         </g>
         <text x="50%" y="47%" textAnchor="middle" className="display-donut-total">{waiting ? '——' : totalVotes}</text>
