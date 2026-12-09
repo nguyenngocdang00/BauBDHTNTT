@@ -1,5 +1,6 @@
 import ResultsDisplay from './ResultsDisplay';
 import * as XLSX from 'xlsx';
+import { QRCodeCanvas } from 'qrcode.react';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { auth, db, firebaseConfigured } from './firebase';
 import { GoogleAuthProvider, signInWithPopup, signInAnonymously, signOut, onAuthStateChanged } from 'firebase/auth';
@@ -291,37 +292,61 @@ function MainApp() {
     'auth/too-many-requests': 'Có nhiều lần thử liên tiếp. Vui lòng đợi một lúc rồi thử lại.',
     'permission-denied': 'Bạn chưa có quyền thao tác. Hãy liên hệ admin đoàn.',
   }[error.code] || error.message || 'Đăng nhập chưa thành công. Vui lòng thử lại.')
+  const handleCodeChange = (e) => {
+    let raw = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    raw = raw.slice(0, 12);
+    let formatted = raw;
+    if (raw.length > 8) {
+      formatted = `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8)}`;
+    } else if (raw.length > 4) {
+      formatted = `${raw.slice(0, 4)}-${raw.slice(4)}`;
+    }
+    setLoginCode(formatted);
+  };
+
+  const handlePaste = (e) => {
+    const pasteData = e.clipboardData.getData('text').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (pasteData.length <= 12) {
+      let formatted = pasteData;
+      if (pasteData.length > 8) formatted = `${pasteData.slice(0, 4)}-${pasteData.slice(4, 8)}-${pasteData.slice(8)}`;
+      else if (pasteData.length > 4) formatted = `${pasteData.slice(0, 4)}-${pasteData.slice(4)}`;
+      setLoginCode(formatted);
+    }
+  };
+
   const signInGoogle = () => signInWithPopup(auth, new GoogleAuthProvider()).catch(error => notify(authErrorText(error)))
-  const loginWithCode = async event => {
-    event.preventDefault()
-    const normalizedCode = loginCode.toUpperCase().replace(/[^A-Z0-9]/g, '')
-    if (normalizedCode.length !== 12) return notify('Mã đăng nhập cần đủ 12 ký tự.')
-    setLoggingInWithCode(true)
-    let newAnonymousSession = false
+  const executeLogin = async (codeToVerify) => {
+    const normalizedCode = codeToVerify.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (normalizedCode.length !== 12) return notify('Mã đăng nhập cần đủ 12 ký tự.');
+
+    setLoggingInWithCode(true);
+    let newAnonymousSession = false;
     try {
-      let user = auth.currentUser
+      let user = auth.currentUser;
       if (!user) {
-        user = (await signInAnonymously(auth)).user
-        newAnonymousSession = true
+        user = (await signInAnonymously(auth)).user;
+        newAnonymousSession = true;
       }
-      if (!user.isAnonymous) throw new Error('Hãy đăng xuất tài khoản hiện tại trước khi dùng mã HDT.')
-      const codeHash = await hashLoginCode(normalizedCode)
-      const codeRef = doc(db, 'loginCodes', codeHash)
-      const codeSnap = await getDoc(codeRef)
-      if (!codeSnap.exists()) throw new Error('Mã không đúng hoặc đã hết hạn. Hãy xin admin cấp mã mới.')
-      const codeData = codeSnap.data()
+      if (!user.isAnonymous) throw new Error('Hãy đăng xuất tài khoản hiện tại trước khi dùng mã HDT.');
+      const codeHash = await hashLoginCode(normalizedCode);
+      const codeRef = doc(db, 'loginCodes', codeHash);
+      const codeSnap = await getDoc(codeRef);
+      if (!codeSnap.exists()) throw new Error('Mã không đúng hoặc đã hết hạn.');
+      const codeData = codeSnap.data();
       if (codeData.active !== true || !codeData.expiresAt || codeData.expiresAt.toMillis() <= Date.now()) {
-        throw new Error('Mã đã hết hạn hoặc bị thu hồi. Hãy xin admin cấp mã mới.')
+        throw new Error('Mã đã hết hạn hoặc bị thu hồi.');
       }
-      if (codeData.claimedUid && codeData.claimedUid !== user.uid) throw new Error('Mã đã được sử dụng. Hãy xin admin cấp mã mới.')
-      const userRef = doc(db, 'users', user.uid)
-      const existingProfile = await getDoc(userRef)
+      if (codeData.claimedUid && codeData.claimedUid !== user.uid) throw new Error('Mã đã được sử dụng.');
+
+      const userRef = doc(db, 'users', user.uid);
+      const existingProfile = await getDoc(userRef);
       if (existingProfile.exists() && existingProfile.data().voterId !== codeData.voterId) {
-        throw new Error('Tài khoản này đã gắn với một hồ sơ khác. Hãy đăng xuất rồi thử lại.')
+        throw new Error('Tài khoản này đã gắn với một hồ sơ khác.');
       }
-      const voter = codeData
-      const batch = writeBatch(db)
-      batch.update(codeRef, { claimedUid: user.uid })
+
+      const voter = codeData;
+      const batch = writeBatch(db);
+      batch.update(codeRef, { claimedUid: user.uid });
       const userData = {
         name: voter.name,
         email: voter.email || '',
@@ -331,24 +356,25 @@ function MainApp() {
         loginCodeHash: codeHash,
         active: true,
         role: 'voter',
-      }
-      if (!existingProfile.exists()) batch.set(userRef, { ...userData, createdAt: serverTimestamp() })
-      await batch.commit()
-      setProfile(userData)
-      setAuthUser(user)
-      setLoginCode('')
-      notify(`Đăng nhập thành công. Xin chào ${voter.name}.`)
+      };
+      if (!existingProfile.exists()) batch.set(userRef, { ...userData, createdAt: serverTimestamp() });
+      await batch.commit();
+      setProfile(userData);
+      setAuthUser(user);
+      setLoginCode('');
+      notify(`Đăng nhập thành công. Xin chào ${voter.name}.`);
     } catch (error) {
-      if (newAnonymousSession) await signOut(auth).catch(() => {})
-      notify(error.code === 'permission-denied'
-        ? 'Mã không đúng, đã hết hạn hoặc Firestore Rules chưa cập nhật. Hãy kiểm tra mã và nhờ admin triển khai Rules mới.'
-        : ['auth/operation-not-allowed', 'auth/admin-restricted-operation'].includes(error.code)
-          ? 'Firebase đang chặn tạo phiên HDT. Trong Firebase Console của project baubdhtntt, vào Authentication → Sign-in method → Anonymous, bật Enable rồi Save.'
-          : error.message || 'Không đăng nhập được bằng mã.')
+      if (newAnonymousSession) await signOut(auth).catch(() => {});
+      notify(error.message || 'Không đăng nhập được bằng mã.');
     } finally {
-      setLoggingInWithCode(false)
+      setLoggingInWithCode(false);
     }
-  }
+  };
+
+  const loginWithCode = async (event) => {
+    event.preventDefault();
+    await executeLogin(loginCode);
+  };
   const issueLoginCodes = async people => {
     if (!isAdmin) return notify('Chỉ admin đoàn mới được cấp mã đăng nhập.')
     const eligible = people.map(person => rosterMembers.find(voter => voter.id === person.id)).filter(person => person?.active === true)
@@ -550,6 +576,22 @@ function MainApp() {
     }
     finally { setSavingMembers(false) }
   }
+  useEffect(() => {
+    const queryParams = new URLSearchParams(window.location.search);
+    const codeFromUrl = queryParams.get('c');
+
+    if (codeFromUrl) {
+      setLoginCode(codeFromUrl);
+
+      const newUrl = window.location.origin + window.location.pathname;
+      window.history.replaceState({}, document.title, newUrl);
+
+      setTimeout(async () => {
+        await executeLogin(codeFromUrl);
+      }, 500);
+    }
+  }, []);
+
   useEffect(() => {
     if (!auth) { setAuthReady(true); return }
     return onAuthStateChanged(auth, async user => {
@@ -1624,7 +1666,7 @@ function MainApp() {
     {showAddMembers&&<div className="modal-backdrop"><section className="panel code-modal add-members-modal"><button className="modal-close" onClick={()=>setShowAddMembers(false)} aria-label="Đóng"><X size={18}/></button><div className="admin-icon"><Users size={18}/></div><h2>Thêm Huynh trưởng</h2><div className="member-input-tabs"><button className={memberInputMode==='manual'?'selected':''} onClick={()=>setMemberInputMode('manual')}>Nhập biểu mẫu</button><button className={memberInputMode==='excel'?'selected':''} onClick={()=>setMemberInputMode('excel')}>Import Excel</button></div>{memberInputMode==='manual'?<form className="member-entry-form" onSubmit={addManualMember}><label><span className="member-label-heading">Họ và tên <b>*</b></span><input autoFocus value={memberEntry.name} onChange={event=>setMemberEntry({...memberEntry,name:event.target.value})} placeholder="Ví dụ: Nguyễn Văn An"/></label><label><span className="member-label-heading">Ngành <b>*</b></span><select required value={memberEntry.sector} onChange={event=>setMemberEntry({...memberEntry,sector:event.target.value})}><option value="">Chọn ngành</option>{sectors.map(sector=><option key={sector} value={sector}>{sector}</option>)}</select></label><label>Ngày sinh <span>(không bắt buộc)</span><input type="date" value={memberEntry.birthDate} max={new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Bangkok'}).format(new Date())} onChange={event=>setMemberEntry({...memberEntry,birthDate:event.target.value})}/></label><label>Email (không bắt buộc)<input type="email" value={memberEntry.email} onChange={event=>setMemberEntry({...memberEntry,email:event.target.value})} placeholder="ten@example.com"/></label><button className="outline-button" type="submit" disabled={pendingMembers.length>=300}>+ Thêm vào danh sách</button></form>:<div className="member-excel-import"><p>Chọn file Excel <b>.xlsx</b> hoặc CSV. Cột A là họ tên, B là ngành, C là ngày sinh, D là email (không bắt buộc). Ngày sinh có thể để trống. Có thể có dòng tiêu đề.</p><input ref={memberFileRef} type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" onChange={importMemberFile} disabled={importingMembers||pendingMembers.length>=300}/><button type="button" className="template-download" onClick={downloadMemberTemplate}>Tải mẫu CSV (mở bằng Excel)</button>{importingMembers&&<small>Đang đọc file…</small>}</div>}{pendingMembers.length>0&&<div className="pending-members"><b>Danh sách chờ thêm ({pendingMembers.length})</b><ul>{pendingMembers.map((person,index)=><li key={`${person.name}-${index}`}><span><b>{person.name}</b><small>{person.sector||'Chưa chọn ngành'}{person.birthDate?` · ${person.birthDate.split('-').reverse().join('/')}`:''}{person.email?` · ${person.email}`:''}</small></span><button type="button" onClick={()=>setPendingMembers(items=>items.filter((_,itemIndex)=>itemIndex!==index))} aria-label={`Xóa ${person.name}`}><X size={15}/></button></li>)}</ul></div>}<small className="member-modal-note">{canAddMembersToCurrentElection?`Hồ sơ sẽ được lưu vào danh bạ chung và thêm trực tiếp vào danh sách cử tri kỳ ${election?.term||'này'}.`:'Hồ sơ được lưu vào danh bạ chung. Để dùng cho một kỳ chưa bắt đầu, hãy chọn kỳ đó rồi thêm HDT.'} Admin cấp mã riêng sau khi lưu danh sách.</small><div className="add-members-actions"><button className="outline-button" onClick={()=>setShowAddMembers(false)} disabled={savingMembers}>Hủy</button><button className="primary-button" onClick={addMembers} disabled={savingMembers||importingMembers||!pendingMembers.length}>{savingMembers?'Đang lưu…':`Lưu ${pendingMembers.length||''} hồ sơ`}</button></div></section></div>}
     {showElectionVoterPicker&&<div className="modal-backdrop"><section className="panel candidate-picker-modal"><button className="modal-close" onClick={()=>setShowElectionVoterPicker(false)} aria-label="Đóng"><X size={18}/></button><div className="admin-icon"><Users size={18}/></div><h2>Chọn cử tri cho {election?.term||'kỳ này'}</h2><p>Chọn những HDT được bỏ phiếu trong riêng kỳ này. Danh bạ chung và danh sách các kỳ cũ không bị thay đổi.</p><label className="search-box candidate-picker-search"><Search size={16}/><input value={electionVoterSearch} onChange={event=>setElectionVoterSearch(event.target.value)} placeholder="Tìm theo tên hoặc ngành…"/></label><div className="candidate-picker-count">Đã chọn <b>{electionVoterPickerSelected.length}</b> HDT · tối thiểu {round1Seats} cử tri</div><div className="candidate-picker-list">{filteredElectionVoterDirectory.map(person=><label className="candidate-picker-item" key={person.id}><input type="checkbox" checked={electionVoterPickerSelected.includes(person.id)} disabled={savingElectionVoters} onChange={event=>setElectionVoterPickerSelected(ids=>event.target.checked?[...ids,person.id]:ids.filter(id=>id!==person.id))}/><span><b>{person.name}</b><small>{person.sector||'Chưa chọn ngành'}</small></span>{electionVoterPickerSelected.includes(person.id)&&<em>Được bỏ phiếu kỳ này</em>}</label>)}{!filteredElectionVoterDirectory.length&&<div className="empty-state">Danh bạ chưa có HDT phù hợp. Hãy thêm vào danh bạ trước.</div>}</div><div className="add-members-actions"><button className="outline-button" onClick={()=>setShowElectionVoterPicker(false)} disabled={savingElectionVoters}>Hủy</button><button className="primary-button" onClick={saveElectionVoters} disabled={savingElectionVoters}>{savingElectionVoters?'Đang lưu…':`Lưu ${electionVoterPickerSelected.length} cử tri`}</button></div></section></div>}
     {showCandidatePicker&&<div className="modal-backdrop"><section className="panel candidate-picker-modal"><button className="modal-close" onClick={()=>setShowCandidatePicker(false)} aria-label="Đóng"><X size={18}/></button><div className="admin-icon"><Users size={18}/></div><h2>Chọn HDT đủ điều kiện ứng cử</h2><p>Chọn riêng những người được tham gia vòng 1. Danh sách HDT chung không bị thay đổi; những người không chọn sẽ không xuất hiện trong lá phiếu của kỳ này.</p><label className="search-box candidate-picker-search"><Search size={16}/><input value={candidatePickerSearch} onChange={event=>setCandidatePickerSearch(event.target.value)} placeholder="Tìm theo tên hoặc ngành…"/></label><div className="candidate-picker-count">Đã chọn <b>{candidatePickerSelected.length}</b> / {electionRosterMembers.length} HDT · cần ít nhất {round1Seats} ứng viên để mở vòng 1</div><div className="candidate-picker-list">{filteredCandidateRoster.map(person=><label className="candidate-picker-item" key={person.id}><input type="checkbox" checked={candidatePickerSelected.includes(person.id)} disabled={syncingCandidates} onChange={event=>setCandidatePickerSelected(ids=>event.target.checked?[...ids,person.id]:ids.filter(id=>id!==person.id))}/><span><b>{person.name}</b><small>{person.sector||'Chưa chọn ngành'}</small></span>{candidates.some(candidate=>candidate.id===person.id&&candidate.active!==false)&&<em>Đang là ứng viên</em>}</label>)}{!electionRosterMembers.length&&<div className="empty-state">Kỳ này chưa có cử tri. Hãy chọn cử tri trước.</div>}</div><div className="add-members-actions"><button className="outline-button" onClick={()=>setShowCandidatePicker(false)} disabled={syncingCandidates}>Hủy</button><button className="primary-button" onClick={saveCandidateSelection} disabled={syncingCandidates}>{syncingCandidates?'Đang lưu…':`Lưu ${candidatePickerSelected.length} ứng viên`}</button></div></section></div>}
-    {issuedCodes.length>0&&<div className="modal-backdrop"><section className="panel code-modal issued-codes-modal"><button className="modal-close" onClick={()=>setIssuedCodes([])} aria-label="Đóng"><X size={18}/></button><div className="admin-icon"><ShieldCheck size={18}/></div><h2>{issuedCodes.length===1?`Mã đăng nhập của ${issuedCodes[0].person.name}`:`Đã cấp ${issuedCodes.length} mã đăng nhập`}</h2><p>Các mã chỉ hiện lần này, mỗi mã dùng một lần và hết hạn lúc {new Intl.DateTimeFormat('vi-VN',{timeZone:'Asia/Bangkok',dateStyle:'short',timeStyle:'short'}).format(issuedCodes[0].expiresAt.toDate())}.</p><div className="issued-codes-list"><p>Không gửi toàn bộ danh sách vào nhóm chung. Hãy gửi riêng mã của từng người.</p><ul>{issuedCodes.map(item=><li key={item.person.id}><span><b>{item.person.name}</b><small>{item.person.sector}</small></span><code>{item.code}</code><button onClick={()=>copyOneIssuedCode(item)}><Copy size={14}/> Sao chép</button></li>)}</ul></div><div className="issued-codes-actions"><button className="outline-button" onClick={copyIssuedCodes}><Copy size={15}/> Sao chép danh sách</button><button className="primary-button" onClick={downloadIssuedCodes}><Download size={15}/> Tải CSV</button><button className="outline-button" onClick={()=>setIssuedCodes([])}>Đóng</button></div></section></div>}
+    {issuedCodes.length>0&&<div className="modal-backdrop"><section className="panel code-modal issued-codes-modal"><button className="modal-close" onClick={()=>setIssuedCodes([])} aria-label="Đóng"><X size={18}/></button><div className="admin-icon"><ShieldCheck size={18}/></div><h2>{issuedCodes.length===1?`Mã đăng nhập của ${issuedCodes[0].person.name}`:`Đã cấp ${issuedCodes.length} mã đăng nhập`}</h2><p>Các mã chỉ hiện lần này, mỗi mã dùng một lần và hết hạn lúc {new Intl.DateTimeFormat('vi-VN',{timeZone:'Asia/Bangkok',dateStyle:'short',timeStyle:'short'}).format(issuedCodes[0].expiresAt.toDate())}.</p><div className="issued-codes-list"><p>Không gửi toàn bộ danh sách vào nhóm chung. Hãy gửi riêng mã của từng người.</p><ul>{issuedCodes.map(item=><li key={item.person.id}><span><b>{item.person.name}</b><small>{item.person.sector}</small></span><div style={{margin:'10px 0'}}><QRCodeCanvas value={`${window.location.origin}${window.location.pathname}?c=${item.code.replace(/-/g, '')}`} size={100}/></div><code>{item.code}</code><button onClick={()=>copyOneIssuedCode(item)}><Copy size={14}/> Sao chép</button></li>)}</ul></div><div className="issued-codes-actions"><button className="outline-button" onClick={copyIssuedCodes}><Copy size={15}/> Sao chép danh sách</button><button className="primary-button" onClick={downloadIssuedCodes}><Download size={15}/> Tải CSV</button><button className="outline-button" onClick={()=>setIssuedCodes([])}>Đóng</button></div></section></div>}
     <HelpModal showHelp={showHelp} setShowHelp={setShowHelp} isAdmin={isAdmin} onContact={() => { setShowHelp(false); notify('Liên hệ admin đoàn để được hỗ trợ.') }}/>
     {notice&&<div className="toast"><span><Check size={15}/></span>{notice}<button onClick={()=>setNotice('')}><X size={15}/></button></div>}
   </div>
