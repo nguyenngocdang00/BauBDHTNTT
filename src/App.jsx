@@ -145,6 +145,35 @@ function DirectoryAdminPanel({ rosterRecords, isAdmin, onAddMembers, onDeleteMem
   );
 }
 
+function ProfilePanel({ profile, authUser, onSaveProfile, saving }) {
+  const [form, setForm] = useState({ name: profile?.name || '', email: profile?.email || '', birthDate: profile?.birthDate || '' });
+
+  return (
+    <section className="panel results-panel">
+      <div className="results-header">
+        <div>
+          <span className="banner-kicker">THÔNG TIN CÁ NHÂN</span>
+          <h2>Cập nhật hồ sơ</h2>
+        </div>
+      </div>
+      <form className="member-entry-form" onSubmit={(e) => { e.preventDefault(); onSaveProfile(form); }}>
+        <label>Họ và tên
+          <input value={form.name} onChange={e => setForm({...form, name: e.target.value})} />
+        </label>
+        <label>Email
+          <input type="email" value={form.email} onChange={e => setForm({...form, email: e.target.value})} />
+        </label>
+        <label>Ngày sinh
+          <input type="date" value={form.birthDate} onChange={e => setForm({...form, birthDate: e.target.value})} />
+        </label>
+        <button className="primary-button" disabled={saving}>
+          {saving ? 'Đang lưu...' : 'Lưu thay đổi'}
+        </button>
+      </form>
+    </section>
+  );
+}
+
 function MainApp() {
   const [tab, setTab] = useState('dashboard')
   const [round, setRound] = useState(1)
@@ -166,6 +195,7 @@ function MainApp() {
   const [importingMembers, setImportingMembers] = useState(false)
   const [savingMembers, setSavingMembers] = useState(false)
   const memberFileRef = useRef(null)
+  const [editingMember, setEditingMember] = useState(null); // Lưu member đang sửa
   const [authUser, setAuthUser] = useState(null)
   const [profile, setProfile] = useState(null)
   const [authReady, setAuthReady] = useState(false)
@@ -1569,11 +1599,29 @@ function MainApp() {
     postDisplay({ type: 'ANNOUNCE_WINNERS' })
     notify('Đã gửi hiệu ứng công bố người trúng cử tới màn hình phụ.')
   }
+  const saveProfile = async (data) => {
+    if (!authUser) return notify('Bạn cần đăng nhập để cập nhật.');
+    setSavingMembers(true);
+    try {
+      await updateDoc(doc(db, 'users', authUser.uid), {
+        ...data,
+        updatedAt: serverTimestamp()
+      });
+      setProfile(current => ({ ...current, ...data }));
+      notify('Đã cập nhật thông tin cá nhân thành công.');
+    } catch (error) {
+      notify(`Không lưu được hồ sơ: ${error.message}`);
+    } finally {
+      setSavingMembers(false);
+    }
+  };
+
   const nav = [
     { key: 'dashboard', label: 'Tổng quan', icon: LayoutDashboard },
     { key: 'vote', label: 'Bầu chọn', icon: Vote, dot: true },
     { key: 'results', label: 'Kết quả', icon: ClipboardList },
     { key: 'history', label: 'Lịch sử phiếu', icon: History },
+    { key: 'profile', label: 'Thông tin cá nhân', icon: Users },
     ...(isAdmin ? [{ key: 'election', label: 'Kỳ bầu cử', icon: CalendarDays }] : []),
     ...(isAdmin ? [{ key: 'directory', label: 'Quản trị danh bạ', icon: Database }, { key: 'members', label: 'Danh sách HDT', icon: Users }, { key: 'roles', label: 'Phân chức vụ', icon: SlidersHorizontal }] : []),
   ]
@@ -1641,7 +1689,8 @@ function MainApp() {
           {resultRunoff?.status==='closed'&&<RunoffPublicResults runoff={resultRunoff} candidates={candidates} originalTallies={talliesByRound[resultRunoff.sourceRound||1]||{}} runoffTallies={resultRunoffTallies}/>}
         </>}
         {tab === 'history' && <BallotHistoryPanel isAdmin={isAdmin} elections={electionRecords} electionId={ballotHistoryElectionId} setElectionId={setBallotHistoryElectionId} records={isAdmin?adminBallotHistory:personalBallotHistory} candidateNames={historyCandidateNames}/>}
-        {tab === 'directory' && isAdmin && <DirectoryAdminPanel rosterRecords={rosterRecords} isAdmin={isAdmin} onAddMembers={() => setShowAddMembers(true)} onToggleActive={async (person) => {
+        {tab === 'profile' && <ProfilePanel profile={profile} authUser={authUser} onSaveProfile={saveProfile} saving={savingMembers} />}
+        {tab === 'directory' && isAdmin && <DirectoryAdminPanel rosterRecords={rosterRecords} isAdmin={isAdmin} onAddMembers={() => { setEditingMember(null); setShowAddMembers(true); }} onToggleActive={async (person) => {
           const nextActive = person.active !== true
           if (election?.status==='open'||activeRunoff) return notify('Hãy đóng vòng bầu chọn và vòng phụ đang mở trước khi đổi trạng thái HDT.')
           const hasVoted = Boolean(ballotStatus[person.id]?.[1]||ballotStatus[person.id]?.[2]||person.round1Voted||person.round2Voted)
@@ -1655,7 +1704,7 @@ function MainApp() {
           } catch (error) { notify(`Không đổi được trạng thái tài khoản: ${error.message}`) }
           finally { setDeactivatingMemberId('') }
         }} onUpdateMember={(person) => {
-          setMemberEntry(person);
+          setEditingMember(person);
           setShowAddMembers(true);
         }} />}
         {tab === 'roles' && <section className="panel results-panel"><div className="results-header"><div><span className="banner-kicker">CƠ CẤU BAN ĐIỀU HÀNH</span><h2>Phân công chức vụ nhiệm kỳ</h2><p>Chức vụ được phân công theo cơ cấu hiện tại; danh sách thành viên lấy theo số ghế đã cấu hình cho từng vòng.</p></div><button className="primary-button" onClick={saveRoleAssignments}>Lưu phân công <Check size={15}/></button></div><div className="roles-grid">{roles.map((role,index)=>{const pool=index<5?ranked.filter(p=>p.elected).slice(0,round2Seats):ranked.filter(p=>p.elected).slice(round2Seats);return <div className="role-card" key={role.title}><div className={`role-symbol ${role.color}`}>{role.icon}</div><div className="role-detail"><span>{role.category}</span><b>{role.title}</b><select value={roleAssignments[role.title]||''} onChange={e=>setRoleAssignments({...roleAssignments,[role.title]:e.target.value})}><option value="">Chọn Huynh trưởng</option>{pool.map(person=><option value={person.id} key={person.id}>{person.name}</option>)}</select></div></div>})}</div><div className="aside-note"><ShieldCheck size={15}/> Phân công mẫu minh họa. Cần lưu xác nhận của Ban Thường vụ trước khi công bố.</div></section>}
@@ -1663,13 +1712,114 @@ function MainApp() {
         <footer className="footer"><span>© {new Date().getFullYear()} Đoàn Gioan Baotixita · Giáo xứ Bảo Sơn</span><div><span>Được xây dựng với <b>♥</b> và tinh thần phục vụ</span><i/> <button onClick={()=>notify(`Kết nối Firebase: ${firebaseConfigured?'đã cấu hình':'chưa cấu hình'}`)}>Phiên bản 1.0.0</button></div></footer>
       </div>
     </main>
-    {showAddMembers&&<div className="modal-backdrop"><section className="panel code-modal add-members-modal"><button className="modal-close" onClick={()=>setShowAddMembers(false)} aria-label="Đóng"><X size={18}/></button><div className="admin-icon"><Users size={18}/></div><h2>Thêm Huynh trưởng</h2><div className="member-input-tabs"><button className={memberInputMode==='manual'?'selected':''} onClick={()=>setMemberInputMode('manual')}>Nhập biểu mẫu</button><button className={memberInputMode==='excel'?'selected':''} onClick={()=>setMemberInputMode('excel')}>Import Excel</button></div>{memberInputMode==='manual'?<form className="member-entry-form" onSubmit={addManualMember}><label><span className="member-label-heading">Họ và tên <b>*</b></span><input autoFocus value={memberEntry.name} onChange={event=>setMemberEntry({...memberEntry,name:event.target.value})} placeholder="Ví dụ: Nguyễn Văn An"/></label><label><span className="member-label-heading">Ngành <b>*</b></span><select required value={memberEntry.sector} onChange={event=>setMemberEntry({...memberEntry,sector:event.target.value})}><option value="">Chọn ngành</option>{sectors.map(sector=><option key={sector} value={sector}>{sector}</option>)}</select></label><label>Ngày sinh <span>(không bắt buộc)</span><input type="date" value={memberEntry.birthDate} max={new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Bangkok'}).format(new Date())} onChange={event=>setMemberEntry({...memberEntry,birthDate:event.target.value})}/></label><label>Email (không bắt buộc)<input type="email" value={memberEntry.email} onChange={event=>setMemberEntry({...memberEntry,email:event.target.value})} placeholder="ten@example.com"/></label><button className="outline-button" type="submit" disabled={pendingMembers.length>=300}>+ Thêm vào danh sách</button></form>:<div className="member-excel-import"><p>Chọn file Excel <b>.xlsx</b> hoặc CSV. Cột A là họ tên, B là ngành, C là ngày sinh, D là email (không bắt buộc). Ngày sinh có thể để trống. Có thể có dòng tiêu đề.</p><input ref={memberFileRef} type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" onChange={importMemberFile} disabled={importingMembers||pendingMembers.length>=300}/><button type="button" className="template-download" onClick={downloadMemberTemplate}>Tải mẫu CSV (mở bằng Excel)</button>{importingMembers&&<small>Đang đọc file…</small>}</div>}{pendingMembers.length>0&&<div className="pending-members"><b>Danh sách chờ thêm ({pendingMembers.length})</b><ul>{pendingMembers.map((person,index)=><li key={`${person.name}-${index}`}><span><b>{person.name}</b><small>{person.sector||'Chưa chọn ngành'}{person.birthDate?` · ${person.birthDate.split('-').reverse().join('/')}`:''}{person.email?` · ${person.email}`:''}</small></span><button type="button" onClick={()=>setPendingMembers(items=>items.filter((_,itemIndex)=>itemIndex!==index))} aria-label={`Xóa ${person.name}`}><X size={15}/></button></li>)}</ul></div>}<small className="member-modal-note">{canAddMembersToCurrentElection?`Hồ sơ sẽ được lưu vào danh bạ chung và thêm trực tiếp vào danh sách cử tri kỳ ${election?.term||'này'}.`:'Hồ sơ được lưu vào danh bạ chung. Để dùng cho một kỳ chưa bắt đầu, hãy chọn kỳ đó rồi thêm HDT.'} Admin cấp mã riêng sau khi lưu danh sách.</small><div className="add-members-actions"><button className="outline-button" onClick={()=>setShowAddMembers(false)} disabled={savingMembers}>Hủy</button><button className="primary-button" onClick={addMembers} disabled={savingMembers||importingMembers||!pendingMembers.length}>{savingMembers?'Đang lưu…':`Lưu ${pendingMembers.length||''} hồ sơ`}</button></div></section></div>}
+    {showAddMembers && (
+      <div className="modal-backdrop">
+        <section className="panel code-modal add-members-modal">
+          <button className="modal-close" onClick={() => { setShowAddMembers(false); setEditingMember(null); }}><X size={18} /></button>
+
+          {editingMember ? (
+            <>
+              <h2>Sửa thông tin Huynh trưởng</h2>
+              <MemberEditorModal member={editingMember} onClose={() => { setShowAddMembers(false); setEditingMember(null); }} sectors={sectors} onSave={async (formData) => {
+                setSavingMembers(true);
+                try {
+                  await updateDoc(doc(db, 'voterRoster', editingMember.id), { ...formData, updatedAt: serverTimestamp() });
+                  notify('Đã cập nhật thành công!');
+                  setShowAddMembers(false);
+                  setEditingMember(null);
+                } catch (err) { notify('Lỗi: ' + err.message); }
+                finally { setSavingMembers(false); }
+              }} />
+            </>
+          ) : (
+            <>
+              <h2>Thêm Huynh trưởng</h2>
+              <div className="member-input-tabs">
+                <button className={memberInputMode === 'manual' ? 'selected' : ''} onClick={() => setMemberInputMode('manual')}>Nhập biểu mẫu</button>
+                <button className={memberInputMode === 'excel' ? 'selected' : ''} onClick={() => setMemberInputMode('excel')}>Import Excel</button>
+              </div>
+              {memberInputMode === 'manual' ? (
+                <form className="member-entry-form" onSubmit={addManualMember}>
+                  <label><span className="member-label-heading">Họ và tên <b>*</b></span>
+                    <input autoFocus value={memberEntry.name} onChange={event => setMemberEntry({ ...memberEntry, name: event.target.value })} placeholder="Ví dụ: Nguyễn Văn An" />
+                  </label>
+                  <label><span className="member-label-heading">Ngành <b>*</b></span>
+                    <select required value={memberEntry.sector} onChange={event => setMemberEntry({ ...memberEntry, sector: event.target.value })}>
+                      <option value="">Chọn ngành</option>
+                      {sectors.map(sector => <option key={sector} value={sector}>{sector}</option>)}
+                    </select>
+                  </label>
+                  <label>Ngày sinh <span>(không bắt buộc)</span>
+                    <input type="date" value={memberEntry.birthDate} onChange={event => setMemberEntry({ ...memberEntry, birthDate: event.target.value })} />
+                  </label>
+                  <label>Email (không bắt buộc)
+                    <input type="email" value={memberEntry.email} onChange={event => setMemberEntry({ ...memberEntry, email: event.target.value })} placeholder="ten@example.com" />
+                  </label>
+                  <button className="outline-button" type="submit" disabled={pendingMembers.length >= 300}>+ Thêm vào danh sách</button>
+                </form>
+              ) : (
+                <div className="member-excel-import">
+                  <p>Chọn file Excel <b>.xlsx</b> hoặc CSV. Cột A là họ tên, B là ngành...</p>
+                  <input ref={memberFileRef} type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" onChange={importMemberFile} disabled={importingMembers || pendingMembers.length >= 300} />
+                  <button type="button" className="template-download" onClick={downloadMemberTemplate}>Tải mẫu CSV</button>
+                </div>
+              )}
+              {pendingMembers.length > 0 && (
+                <div className="pending-members">
+                  <b>Danh sách chờ thêm ({pendingMembers.length})</b>
+                  <ul>{pendingMembers.map((person, index) => <li key={`${person.name}-${index}`}><span><b>{person.name}</b><small>{person.sector}</small></span><button type="button" onClick={() => setPendingMembers(items => items.filter((_, itemIndex) => itemIndex !== index))}><X size={15} /></button></li>)}</ul>
+                </div>
+              )}
+              <div className="add-members-actions">
+                <button className="outline-button" onClick={() => setShowAddMembers(false)}>Hủy</button>
+                <button className="primary-button" onClick={addMembers} disabled={savingMembers || importingMembers || !pendingMembers.length}>Lưu danh sách</button>
+              </div>
+            </>
+          )}
+        </section>
+      </div>
+    )}
     {showElectionVoterPicker&&<div className="modal-backdrop"><section className="panel candidate-picker-modal"><button className="modal-close" onClick={()=>setShowElectionVoterPicker(false)} aria-label="Đóng"><X size={18}/></button><div className="admin-icon"><Users size={18}/></div><h2>Chọn cử tri cho {election?.term||'kỳ này'}</h2><p>Chọn những HDT được bỏ phiếu trong riêng kỳ này. Danh bạ chung và danh sách các kỳ cũ không bị thay đổi.</p><label className="search-box candidate-picker-search"><Search size={16}/><input value={electionVoterSearch} onChange={event=>setElectionVoterSearch(event.target.value)} placeholder="Tìm theo tên hoặc ngành…"/></label><div className="candidate-picker-count">Đã chọn <b>{electionVoterPickerSelected.length}</b> HDT · tối thiểu {round1Seats} cử tri</div><div className="candidate-picker-list">{filteredElectionVoterDirectory.map(person=><label className="candidate-picker-item" key={person.id}><input type="checkbox" checked={electionVoterPickerSelected.includes(person.id)} disabled={savingElectionVoters} onChange={event=>setElectionVoterPickerSelected(ids=>event.target.checked?[...ids,person.id]:ids.filter(id=>id!==person.id))}/><span><b>{person.name}</b><small>{person.sector||'Chưa chọn ngành'}</small></span>{electionVoterPickerSelected.includes(person.id)&&<em>Được bỏ phiếu kỳ này</em>}</label>)}{!filteredElectionVoterDirectory.length&&<div className="empty-state">Danh bạ chưa có HDT phù hợp. Hãy thêm vào danh bạ trước.</div>}</div><div className="add-members-actions"><button className="outline-button" onClick={()=>setShowElectionVoterPicker(false)} disabled={savingElectionVoters}>Hủy</button><button className="primary-button" onClick={saveElectionVoters} disabled={savingElectionVoters}>{savingElectionVoters?'Đang lưu…':`Lưu ${electionVoterPickerSelected.length} cử tri`}</button></div></section></div>}
     {showCandidatePicker&&<div className="modal-backdrop"><section className="panel candidate-picker-modal"><button className="modal-close" onClick={()=>setShowCandidatePicker(false)} aria-label="Đóng"><X size={18}/></button><div className="admin-icon"><Users size={18}/></div><h2>Chọn HDT đủ điều kiện ứng cử</h2><p>Chọn riêng những người được tham gia vòng 1. Danh sách HDT chung không bị thay đổi; những người không chọn sẽ không xuất hiện trong lá phiếu của kỳ này.</p><label className="search-box candidate-picker-search"><Search size={16}/><input value={candidatePickerSearch} onChange={event=>setCandidatePickerSearch(event.target.value)} placeholder="Tìm theo tên hoặc ngành…"/></label><div className="candidate-picker-count">Đã chọn <b>{candidatePickerSelected.length}</b> / {electionRosterMembers.length} HDT · cần ít nhất {round1Seats} ứng viên để mở vòng 1</div><div className="candidate-picker-list">{filteredCandidateRoster.map(person=><label className="candidate-picker-item" key={person.id}><input type="checkbox" checked={candidatePickerSelected.includes(person.id)} disabled={syncingCandidates} onChange={event=>setCandidatePickerSelected(ids=>event.target.checked?[...ids,person.id]:ids.filter(id=>id!==person.id))}/><span><b>{person.name}</b><small>{person.sector||'Chưa chọn ngành'}</small></span>{candidates.some(candidate=>candidate.id===person.id&&candidate.active!==false)&&<em>Đang là ứng viên</em>}</label>)}{!electionRosterMembers.length&&<div className="empty-state">Kỳ này chưa có cử tri. Hãy chọn cử tri trước.</div>}</div><div className="add-members-actions"><button className="outline-button" onClick={()=>setShowCandidatePicker(false)} disabled={syncingCandidates}>Hủy</button><button className="primary-button" onClick={saveCandidateSelection} disabled={syncingCandidates}>{syncingCandidates?'Đang lưu…':`Lưu ${candidatePickerSelected.length} ứng viên`}</button></div></section></div>}
     {issuedCodes.length>0&&<div className="modal-backdrop"><section className="panel code-modal issued-codes-modal"><button className="modal-close" onClick={()=>setIssuedCodes([])} aria-label="Đóng"><X size={18}/></button><div className="admin-icon"><ShieldCheck size={18}/></div><h2>{issuedCodes.length===1?`Mã đăng nhập của ${issuedCodes[0].person.name}`:`Đã cấp ${issuedCodes.length} mã đăng nhập`}</h2><p>Các mã chỉ hiện lần này, mỗi mã dùng một lần và hết hạn lúc {new Intl.DateTimeFormat('vi-VN',{timeZone:'Asia/Bangkok',dateStyle:'short',timeStyle:'short'}).format(issuedCodes[0].expiresAt.toDate())}.</p><div className="issued-codes-list"><p>Không gửi toàn bộ danh sách vào nhóm chung. Hãy gửi riêng mã của từng người.</p><ul>{issuedCodes.map(item=><li key={item.person.id}><span><b>{item.person.name}</b><small>{item.person.sector}</small></span><div style={{margin:'10px 0'}}><QRCodeCanvas value={`${window.location.origin}${window.location.pathname}?c=${item.code.replace(/-/g, '')}`} size={100}/></div><code>{item.code}</code><button onClick={()=>copyOneIssuedCode(item)}><Copy size={14}/> Sao chép</button></li>)}</ul></div><div className="issued-codes-actions"><button className="outline-button" onClick={copyIssuedCodes}><Copy size={15}/> Sao chép danh sách</button><button className="primary-button" onClick={downloadIssuedCodes}><Download size={15}/> Tải CSV</button><button className="outline-button" onClick={()=>setIssuedCodes([])}>Đóng</button></div></section></div>}
     <HelpModal showHelp={showHelp} setShowHelp={setShowHelp} isAdmin={isAdmin} onContact={() => { setShowHelp(false); notify('Liên hệ admin đoàn để được hỗ trợ.') }}/>
     {notice&&<div className="toast"><span><Check size={15}/></span>{notice}<button onClick={()=>setNotice('')}><X size={15}/></button></div>}
   </div>
+}
+
+function MemberEditorModal({ show, onClose, member, onSave, sectors }) {
+  const [form, setForm] = useState(member || { name: '', sector: '', birthDate: '', email: '' });
+
+  useEffect(() => {
+    if (member) setForm(member);
+  }, [member]);
+
+  return (
+    <div className="modal-backdrop">
+      <section className="panel code-modal">
+        <button className="modal-close" onClick={onClose}><X size={18}/></button>
+        <h2>{member ? 'Sửa thông tin Huynh trưởng' : 'Thêm Huynh trưởng'}</h2>
+        <form className="member-entry-form" onSubmit={(e) => { e.preventDefault(); onSave(form); }}>
+          <label>Họ và tên *
+            <input required value={form.name} onChange={e => setForm({...form, name: e.target.value})} />
+          </label>
+          <label>Ngành *
+            <select required value={form.sector} onChange={e => setForm({...form, sector: e.target.value})}>
+              <option value="">Chọn ngành</option>
+              {sectors.map(s => <option key={s} value={s}>{s}</option>)}
+            </select>
+          </label>
+          <label>Ngày sinh
+            <input type="date" value={form.birthDate} onChange={e => setForm({...form, birthDate: e.target.value})} />
+          </label>
+          <label>Email
+            <input type="email" value={form.email} onChange={e => setForm({...form, email: e.target.value})} />
+          </label>
+          <button className="primary-button" type="submit">Lưu thông tin</button>
+        </form>
+      </section>
+    </div>
+  );
 }
 
 function HelpModal({showHelp,setShowHelp,isAdmin,onContact}) {

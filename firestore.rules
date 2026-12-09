@@ -157,7 +157,8 @@ service cloud.firestore {
         && getAfter(codePath(request.resource.data.loginCodeHash)).data.claimedUid == uid
         && getAfter(codePath(request.resource.data.loginCodeHash)).data.voterId == request.resource.data.voterId
         && getAfter(codePath(request.resource.data.loginCodeHash)).data.expiresAt > request.time;
-      allow update, delete: if false;
+      allow update: if signedIn() && request.auth.uid == uid;
+      allow delete: if false;
     }
 
     match /voterRoster/{voterId} {
